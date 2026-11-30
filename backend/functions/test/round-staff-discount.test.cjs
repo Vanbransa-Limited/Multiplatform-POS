@@ -23,6 +23,19 @@ test('splits the 20% across lines so the line discounts sum exactly', () => {
   assert.ok(result.lines.every(l => l.discountMinor >= 0 && l.lineTotalMinor >= 0));
 });
 
+// Table 3, 30 Nov 2026: KES 3,250 over two rounds. Prices include VAT, so VAT
+// is taken out of the discounted total, not added to it. These figures are the
+// server copies the till test (frontend financial-sync.test.mjs) pulls.
+test('20% on both rounds of a 3,250 tab leaves 2,600 with 358.62 VAT included', () => {
+  const a = roundStaffDiscount([line('nyama', 1, 200000)]);
+  const b = roundStaffDiscount([line('beer', 5, 25000)]);
+  assert.deepEqual([a.discountMinor, a.taxMinor, a.totalMinor], [40000, 22069, 160000]);
+  assert.deepEqual([b.discountMinor, b.taxMinor, b.totalMinor], [25000, 13793, 100000]);
+  assert.equal(a.discountMinor + b.discountMinor, 65000);
+  assert.equal(a.taxMinor + b.taxMinor, 35862);
+  assert.equal(a.totalMinor + b.totalMinor, 260000);
+});
+
 test('the table service charge is not discounted', () => {
   const result = roundStaffDiscount([line('beer', 1, 30000), line('prod-table-service', 1, 3000)]);
   assert.equal(result.discountMinor, 6000);

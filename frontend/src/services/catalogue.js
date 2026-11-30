@@ -266,6 +266,9 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
   const existingLines = localSales.length ? await db.sale_lines.where('sale_id').anyOf(localSales.map(row => row.id)).toArray() : [];
   const localWithLines = new Set(existingLines.map(line => line.sale_id));
 
+  const serverDocs = new Map(sales.docs.map(entry => [entry.id, entry.data()]));
+  // Local rows whose bill now lives on the server: their totals change only there.
+  const serverPriced = new Set();
   const fresh = [];
   const movedTabs = new Map();
   for (const row of rows) {
@@ -291,6 +294,17 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
       table_no: row.table_no,
       table_release: row.table_release,
     };
+    // A Staff 20% added on another device re-prices the server copy and its
+    // receivable; the receivable is mirrored below, so the bill must follow or
+    // the receipt shows the old total. Skipped while the round is unacknowledged
+    // or uploading (it may hold a local item edit) and for headers without totals.
+    const local = localById.get(localId);
+    const doc = serverDocs.get(row.id);
+    if (local?.synced_at && !local.sharing_pending
+      && Number.isFinite(doc?.totalMinor) && Number.isFinite(doc?.subtotalMinor)) {
+      serverPriced.add(localId);
+      Object.assign(updates, { subtotal: row.subtotal, discount: row.discount, tax_total: row.tax_total, grand_total: row.grand_total });
+    }
     if (Object.entries(updates).some(([key, value]) => localById.get(localId)?.[key] !== value)) {
       await db.sales.update(localId, updates);
     }
@@ -349,6 +363,29 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
       line_total: (Number(doc.lineTotalMinor) || 0) / 100 }];
   });
   if (lineRows.length) await db.sale_lines.bulkPut(lineRows);
+  // The selling till keeps its own line ids, so the server's re-priced lines
+  // are matched by product, quantity and price - only when both hold exactly
+  // the same items; otherwise the lines are left and the header still agrees.
+  const lineKey = (product, qty, unitMinor) => `${product}|${Number(qty)}|${Math.round(Number(unitMinor) || 0)}`;
+  const group = (list, saleId) => list.reduce((map, item) => map.set(saleId(item), [...(map.get(saleId(item)) || []), item]), new Map());
+  const serverLinesBySale = group(lines.docs.map(entry => entry.data()), doc => doc.saleId);
+  const localLinesBySale = group(existingLines, line => line.sale_id);
+  for (const [serverSaleId, localId] of localIdFor) {
+    if (serverSaleId === localId || !serverPriced.has(localId) || !localWithLines.has(localId)) continue;
+    const mine = localLinesBySale.get(localId)
+      .map(line => ({ line, key: lineKey(line.product_id, line.qty, (Number(line.unit_price) || 0) * 100) }));
+    const theirs = (serverLinesBySale.get(serverSaleId) || [])
+      .map(doc => ({ doc, key: lineKey(doc.productId, doc.qty, doc.unitPriceMinor) }));
+    const keys = list => list.map(entry => entry.key).sort().join('\n');
+    if (mine.length !== theirs.length || keys(mine) !== keys(theirs)
+      || theirs.some(({ doc }) => !Number.isFinite(doc.lineTotalMinor))) continue;
+    for (const { line, key } of mine) {
+      const { doc } = theirs.splice(theirs.findIndex(entry => entry.key === key), 1)[0];
+      const next = { discount: (Number(doc.discountMinor) || 0) / 100,
+        tax_amount: (Number(doc.taxMinor) || 0) / 100, line_total: doc.lineTotalMinor / 100 };
+      if (Object.entries(next).some(([field, value]) => line[field] !== value)) await db.sale_lines.update(line.id, next);
+    }
+  }
   for (const localId of new Set(lineRows.map(line => line.sale_id))) {
     if (localById.has(localId) && !localWithLines.has(localId)) {
       await db.sales.update(localId, { sharing_pending: 0, sync_error_msg: null, sync_retry_after: null });

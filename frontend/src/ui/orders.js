@@ -1221,13 +1221,15 @@ export class OrdersView {
       return;
     }
     this.selectedSettleRoundIds = rounds.map((r) => r.id);
+    // What each round still owes - the amount the claim and the server settle.
+    const owedKes = new Map(await Promise.all(rounds.map(async (r) => [r.id, (await this.roundOutstandingMinor(r)) / 100])));
     picker.style.display = 'block';
     picker.innerHTML = `
       <div style="font-weight:700;color:#e8a535;margin-bottom:6px;">Bills consolidated for Table ${escapeHtml(order.tableNumber || '')} (uncheck to split bill):</div>
       ${rounds.map((r, i) => `
         <label style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;cursor:pointer;color:#f5ece0;">
-          <span><input type="checkbox" data-split-round="${escapeHtml(r.id)}" data-round-amt="${Number(r.grand_total || 0)}" checked style="accent-color:#e8a535;margin-right:6px;">Bill ${i + 1} (${escapeHtml(r.invoice_no || r.id.slice(0, 6))})</span>
-          <strong>KES ${Number(r.grand_total || 0).toFixed(2)}</strong>
+          <span><input type="checkbox" data-split-round="${escapeHtml(r.id)}" data-round-amt="${owedKes.get(r.id)}" checked style="accent-color:#e8a535;margin-right:6px;">Bill ${i + 1} (${escapeHtml(r.invoice_no || r.id.slice(0, 6))})</span>
+          <strong>KES ${owedKes.get(r.id).toFixed(2)}</strong>
         </label>
       `).join('')}
     `;

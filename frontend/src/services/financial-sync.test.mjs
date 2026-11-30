@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { readSaleChildren, readSalesSince } from './sale-history.js';
+import { mergeTabLines } from './tabs.js';
+import { saleAsOrder } from './customer-orders.js';
+import { isReceivable } from './takings.js';
 
 const source = (await readFile(new URL('./catalogue.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const body = source.slice(source.indexOf('export async function pullSales('), source.indexOf('/**\n * Refreshes who this business'))
@@ -163,5 +166,125 @@ test('legacy timezone offsets are normalized before applying the date cutoff', a
   records.sales.push({ id: 'offset', tenantId: 'tenant', soldAt: '2026-09-08T23:00:00-02:00' });
   await pull('2026-09-09');
   assert.equal(db.sales.rows.get('offset').sold_at, '2026-09-09T01:00:00.000Z');
+});
+
+// Table 3, 30 Nov 2026: the Staff 20% was added to both rounds on another
+// device. Tab Management (from the receivable) said KES 2,600 while the
+// receipt (from the sale header this till already held) still said KES 3,250.
+// The server figures below are what roundStaffDiscount produces for these
+// rounds (backend/functions/test/round-staff-discount.test.cjs).
+function discountedTable3() {
+  const harness = setup();
+  const { db, records } = harness;
+  records.sales.splice(0, Infinity,
+    { id: 'server-a', tenantId: 'tenant', idempotencyKey: 'uuid-a', soldAt: '2026-11-30T18:00:00Z', status: 'completed',
+      tabId: 'tab-3', tableNumber: '3', subtotalMinor: 200000, discountMinor: 40000, taxMinor: 22069, totalMinor: 160000 },
+    { id: 'server-b', tenantId: 'tenant', idempotencyKey: 'uuid-b', soldAt: '2026-11-30T19:00:00Z', status: 'completed',
+      tabId: 'tab-3', tableNumber: '3', subtotalMinor: 125000, discountMinor: 25000, taxMinor: 13793, totalMinor: 100000 });
+  records.payments.splice(0, Infinity,
+    { id: 'credit-a', saleId: 'server-a', method: 'credit', amountMinor: 160000 },
+    { id: 'credit-b', saleId: 'server-b', method: 'credit', amountMinor: 100000 });
+  records.sale_lines.splice(0, Infinity,
+    { id: 'server-a_line_01', saleId: 'server-a', productId: 'nyama', productName: 'Nyama', qty: 1, unitPriceMinor: 200000, discountMinor: 40000, taxMinor: 22069, lineTotalMinor: 160000 },
+    { id: 'server-b_line_01', saleId: 'server-b', productId: 'beer', productName: 'Beer', qty: 5, unitPriceMinor: 25000, discountMinor: 25000, taxMinor: 13793, lineTotalMinor: 100000 });
+  // Round A was rung on this till; round B was pulled from another till before the discount.
+  db.sales.rows.set('local-a', { id: 'local-a', sale_uuid: 'uuid-a', tab_id: 'tab-3', table_no: '3', status: 'PENDING_PAYMENT',
+    synced_at: '2026-11-30T18:00:00.000Z', subtotal: 2000, discount: 0, tax_total: 275.86, grand_total: 2000 });
+  db.sales.rows.set('server-b', { id: 'server-b', sale_uuid: 'uuid-b', tab_id: 'tab-3', table_no: '3', status: 'PENDING_PAYMENT',
+    synced_at: '2026-11-30T19:00:00.000Z', subtotal: 1250, discount: 0, tax_total: 172.41, grand_total: 1250 });
+  db.sale_lines.rows.set('la1', { id: 'la1', sale_id: 'local-a', product_id: 'nyama', qty: 1, unit_price: 2000, discount: 0, tax_amount: 275.86, line_total: 2000 });
+  db.payments.rows.set('local-credit-a', { id: 'local-credit-a', sale_id: 'local-a', method: 'PROFORMA', amount: 2000 });
+  db.payments.rows.set('credit-b', { id: 'credit-b', sale_id: 'server-b', method: 'CREDIT', amount: 1250 });
+  return harness;
+}
+
+test('a discount added on another device re-prices the bill this till already holds', async () => {
+  const { db, pull } = discountedTable3();
+  await pull('2026-11-30');
+  const a = db.sales.rows.get('local-a');
+  assert.deepEqual([a.subtotal, a.discount, a.tax_total, a.grand_total], [2000, 400, 220.69, 1600]);
+  assert.deepEqual([db.sales.rows.get('server-b').grand_total, db.sales.rows.get('server-b').discount], [1000, 250]);
+  assert.equal(db.sales.rows.size, 2);
+  const line = db.sale_lines.rows.get('la1');
+  assert.deepEqual([line.discount, line.tax_amount, line.line_total], [400, 220.69, 1600]);
+  assert.equal(db.payments.rows.get('local-credit-a').amount, 1600);
+});
+
+test('two discounted rounds give one receipt total equal to the Tab Management balance', async () => {
+  const { db, pull } = discountedTable3();
+  await pull('2026-11-30');
+  const ledger = [...db.payments.rows.values()];
+  const orders = [...db.sales.rows.values()].map(sale => ({
+    ...sale, ...saleAsOrder(sale, { payments: ledger.filter(row => row.sale_id === sale.id) }), lines: [] }));
+  const receipt = mergeTabLines(orders);
+  assert.equal(receipt.subtotal, 3250);
+  assert.equal(receipt.discount.toFixed(2), '650.00');
+  assert.equal(receipt.tax_total.toFixed(2), '358.62');
+  assert.equal(receipt.grand_total.toFixed(2), '2600.00');
+  const cardDueMinor = orders.reduce((sum, order) => sum + order.dueMinor, 0);
+  assert.equal(cardDueMinor, 260000);
+  assert.equal(Math.round(receipt.grand_total * 100), cardDueMinor);
+});
+
+test('an unacknowledged or uploading round keeps its local bill', async () => {
+  for (const pending of [{ synced_at: null }, { sharing_pending: 1 }]) {
+    const { db, pull } = discountedTable3();
+    Object.assign(db.sales.rows.get('local-a'), pending, { subtotal: 1500, tax_total: 206.9, grand_total: 1500 });
+    await pull('2026-11-30');
+    assert.equal(db.sales.rows.get('local-a').grand_total, 1500);
+    assert.equal(db.sale_lines.rows.get('la1').line_total, 2000);
+  }
+});
+
+test('lines that do not match the server items exactly are left alone; the header still follows', async () => {
+  const { db, pull } = discountedTable3();
+  db.sale_lines.rows.set('la1', { ...db.sale_lines.rows.get('la1'), qty: 2 });
+  await pull('2026-11-30');
+  assert.equal(db.sale_lines.rows.get('la1').line_total, 2000);
+  assert.equal(db.sales.rows.get('local-a').grand_total, 1600);
+});
+
+test('a repeat pull after the re-price writes nothing', async () => {
+  const { db, pull } = discountedTable3();
+  await pull('2026-11-30');
+  let writes = 0;
+  for (const name of ['sales', 'sale_lines']) {
+    const update = db[name].update;
+    db[name].update = async (...args) => { writes++; return update(...args); };
+  }
+  await pull('2026-11-30');
+  assert.equal(writes, 0);
+});
+
+test('a server header without totals does not zero the local bill', async () => {
+  const { db, records, pull } = discountedTable3();
+  delete records.sales[0].subtotalMinor;
+  await pull('2026-11-30');
+  assert.equal(db.sales.rows.get('local-a').subtotal, 2000);
+});
+
+const ordersSource = (await readFile(new URL('../ui/orders.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+const ordersMethod = (start, end, name) => ordersSource
+  .slice(ordersSource.indexOf(start), ordersSource.indexOf(end, ordersSource.indexOf(start) + 1))
+  .replace(`async ${name}(`, `async function ${name}(`);
+
+test('the split-bill picker and the Pay Now claim use what each round still owes', async () => {
+  const { db, pull } = discountedTable3();
+  await pull('2026-11-30');
+  const roundOutstandingMinor = new Function('db', 'isReceivable',
+    `return ${ordersMethod('  async roundOutstandingMinor(', '\n  async settleRoundLocally(', 'roundOutstandingMinor')};`)(db, isReceivable);
+  const rounds = [db.sales.rows.get('local-a'), db.sales.rows.get('server-b')];
+  const owed = await Promise.all(rounds.map(round => roundOutstandingMinor(round)));
+  assert.deepEqual(owed, [160000, 100000]);
+  // performSettlement sends this sum as expectedMinor; claimSalePayment and
+  // settleSale both charge outstandingMinor(credit rows), 260000 on the server.
+  assert.equal(owed.reduce((sum, amount) => sum + amount, 0), 260000);
+
+  const picker = { style: {}, innerHTML: '', querySelectorAll: () => [] };
+  const populate = new Function('escapeHtml',
+    `return ${ordersMethod('  async populateSplitRoundsSelector(', '\n  selectSettleMethod(', 'populateSplitRoundsSelector')};`)(String);
+  const view = { container: { querySelector: () => picker }, settleRounds: async () => rounds, roundOutstandingMinor };
+  await populate.call(view, { roundIds: ['local-a', 'server-b'], tableNumber: '3' });
+  assert.match(picker.innerHTML, /data-round-amt="1600"[\s\S]*KES 1600\.00[\s\S]*data-round-amt="1000"[\s\S]*KES 1000\.00/);
 });
 

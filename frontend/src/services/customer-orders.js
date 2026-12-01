@@ -88,7 +88,8 @@ export function placedAt(order) {
  * food to the pass for a table that has already left.
  */
 export function saleAsOrder(sale, { payment, payments, cashierName, customerName, lines } = {}) {
-  const majorUnits = Number(payment?.amount ?? sale.grand_total ?? 0);
+  // A split tender is only part of the bill. The sale holds its full total.
+  const majorUnits = Number(sale.grand_total ?? payment?.amount ?? 0);
   // A proforma leaves the counter unpaid. Calling every till sale paid is how
   // one disappeared into a board of settled history the moment it printed.
   const ledger = payments || (payment ? [payment] : []);

@@ -5,6 +5,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const { resolveFirebaseCli } = require("./lib/toolchain.cjs");
+const { unconfiguredChunks } = require("./lib/hosting-bundle.cjs");
 
 const PRODUCTION_PROJECT = "vanbransa-pos";
 const repositoryRoot = path.resolve(__dirname, "..");
@@ -83,6 +84,14 @@ const consumed = new Set([
   ...confirmationOptions.consumed,
 ]);
 const forwarded = supplied.filter((_, index) => !consumed.has(index));
+const only = forwarded.join(" ");
+if (!only.includes("--only") || only.includes("hosting")) {
+  const bad = unconfiguredChunks(path.join(repositoryRoot, "frontend", "out"));
+  if (bad.length) {
+    console.error(`Refusing to deploy hosting: the till bundle has no Firebase config (is frontend/.env present?).\n${bad.join("\n")}`);
+    process.exit(1);
+  }
+}
 const cli = resolveFirebaseCli(repositoryRoot);
 const result = spawnSync(
   cli.command,

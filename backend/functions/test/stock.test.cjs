@@ -277,11 +277,11 @@ test('a delivery sheet books in, and a bad row is named rather than skipped sile
   } finally { restore(); db.getAll = originalGetAll; db.batch = originalBatch; }
 });
 
-test('a counted sheet belongs to the owner and the store manager, and needs a reason', async () => {
+test('a counted sheet needs stock management or Menu Admin access and a reason', async () => {
   const docs = base();
   const restore = harness(docs);
   try {
-    await assert.rejects(importStock.run({ auth: keeper, data: { mode: 'count', branchId: 'b1', batchId: 'b2', reason: 'x', rows: [{ sku: 'S', qty: 1 }] } }), /or a store manager/);
+    await assert.rejects(importStock.run({ auth: keeper, data: { mode: 'count', branchId: 'b1', batchId: 'b2', reason: 'x', rows: [{ sku: 'S', qty: 1 }] } }), /Menu Admin access/);
     await assert.rejects(importStock.run({ auth: owner, data: { mode: 'count', branchId: 'b1', batchId: 'b3', rows: [{ sku: 'S', qty: 1 }] } }), /reason/);
     // The store manager runs both rooms, so a stock take is theirs to book.
     await assert.rejects(importStock.run({ auth: manager, data: { mode: 'count', branchId: 'b1', batchId: 'b4', rows: [{ sku: 'S', qty: 1 }] } }), /reason/);
@@ -312,7 +312,7 @@ test('a product type can be created, and renaming keeps everything filed under i
   const restore = harness(docs);
   const manager = { token: { tenant_id: 't1', staff_id: 's2', staff_role: 'manager' } };
   try {
-    await assert.rejects(upsertCategory.run({ auth: keeper, data: { name: 'Pastries' } }), /owner or manager/);
+    await assert.rejects(upsertCategory.run({ auth: keeper, data: { name: 'Pastries' } }), /Menu Admin access/);
     await assert.rejects(upsertCategory.run({ auth: manager, data: { name: '' } }), /name/);
 
     const made = await upsertCategory.run({ auth: manager, data: { name: 'Pastries' } });
@@ -339,7 +339,7 @@ test('removing a product retires it rather than deleting what history points at'
   const restore = harness(docs);
   const manager = { token: { tenant_id: 't1', staff_id: 's2', staff_role: 'manager' } };
   try {
-    await assert.rejects(retireProduct.run({ auth: keeper, data: { productId: 'p9' } }), /owner or manager/);
+    await assert.rejects(retireProduct.run({ auth: keeper, data: { productId: 'p9' } }), /Menu Admin access/);
     await assert.rejects(retireProduct.run({ auth: manager, data: { productId: 'nope' } }), /not found/);
 
     const gone = await retireProduct.run({ auth: manager, data: { productId: 'p9' } });

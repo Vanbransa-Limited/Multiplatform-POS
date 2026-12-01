@@ -59,6 +59,33 @@ test('running tables sort numerically and can be grouped by staff or amount due'
 
 const names = new Map([['staff-1', 'Wanjiku'], ['staff-2', 'Otieno']]);
 
+test('split payments keep the full bill total and the remaining balance on the order card', () => {
+  const sale = { id: 'martell', invoice_no: 'INV-MARTELL', branch_id: 'b1',
+    status: 'COMPLETED', grand_total: 800, sold_at: '2026-11-27T18:55:06Z' };
+  const credit = { method: 'CREDIT', amount: 200 };
+  const payments = [credit, { method: 'MPESA', amount: 300 }, { method: 'MPESA', amount: 300 }];
+  for (const payment of payments) {
+    const order = saleAsOrder(sale, { payment, payments, lines: [{ name: 'MARTELL SHOTS', qty: 2 }] });
+    assert.equal(order.totalMinor, 80000);
+    assert.equal(order.dueMinor, 20000);
+    assert.equal(order.paymentStatus, 'unpaid');
+    const html = renderOrderCard(order);
+    assert.match(html, /KES 800\.00/);
+    assert.match(html, /KES 200\.00 due/);
+  }
+  const settled = saleAsOrder(sale, { payment: payments[1], payments: [
+    { ...credit, settled_at: '2026-11-28T16:47:27Z' }, ...payments.slice(1), { method: 'MPESA', amount: 200 },
+  ] });
+  assert.equal(settled.totalMinor, 80000);
+  assert.equal(settled.dueMinor, 0);
+  assert.equal(settled.paymentStatus, 'paid');
+});
+
+test('an explicit zero bill total survives a payment while legacy bills can use the payment amount', () => {
+  assert.equal(saleAsOrder({ grand_total: 0 }, { payment: { amount: 100 } }).totalMinor, 0);
+  assert.equal(saleAsOrder({}, { payment: { amount: 100 } }).totalMinor, 10000);
+});
+
 test('server-booked credit remains on Pending until its receivable is settled', () => {
   const sale = { id: 'table20', status: 'COMPLETED', branch_id: 'b1', table_no: '20', grand_total: 100 };
   const unpaid = saleAsOrder(sale, { payments: [{ method: 'CREDIT', amount: 100 }] });

@@ -17,8 +17,8 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { FUNCTION_REGION } from "../../config/runtime";
 import { db } from "../../lib/firebase";
 import { deterministicId } from "../../shared/identifiers";
-import { ADMIN_ROLES } from "../../shared/roles";
-import { catalogueWriteRefusal, duplicateNameRefusal } from "./write-rule";
+import { menuActor } from "../../shared/menu-access";
+import { duplicateNameRefusal } from "./write-rule";
 import { asRecord, documentId } from "../../shared/validation";
 import { productKey, stripDates } from "./product-key";
 import { SEED_PRODUCTS, isSeedProduct } from "./seed-products";
@@ -100,17 +100,7 @@ export function matchKey(value: string): string {
 export const importProducts = onCall(
   { region: FUNCTION_REGION, timeoutSeconds: 300 },
   async (request) => {
-    if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-    const claims = request.auth.token;
-    const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-    const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-    const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-    if (!tenantId || !staffId) {
-      throw new HttpsError("permission-denied", "This session carries no staff claims.");
-    }
-    if (!ADMIN_ROLES.has(role)) {
-      throw new HttpsError("permission-denied", "Only an owner or manager can import products.");
-    }
+    const { tenantId, staffId } = await menuActor(request.auth);
 
     const input = asRecord(request.data, "Request data");
     // Stamped on every row this run writes, so a follow-up call can tell what
@@ -311,13 +301,7 @@ export const importProducts = onCall(
  * the same rules the bulk import applies are applied to a single row.
  */
 export const upsertProduct = onCall({ region: FUNCTION_REGION }, async (request) => {
-  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-  const claims = request.auth.token;
-  const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-  const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-  const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-  if (!tenantId || !staffId) throw new HttpsError("permission-denied", "This session carries no staff claims.");
-  if (!ADMIN_ROLES.has(role) && role !== "store_manager") throw new HttpsError("permission-denied", "Only an owner or manager can change the catalogue.");
+  const { tenantId, staffId } = await menuActor(request.auth);
 
   const input = asRecord(request.data);
   const name = text(input.name);
@@ -349,7 +333,7 @@ export const upsertProduct = onCall({ region: FUNCTION_REGION }, async (request)
   if (creating) {
     const catalogue = (await db.collection("products").where("tenantId", "==", tenantId).get())
       .docs.map((doc) => ({ id: doc.id, name: doc.data().name, retiredAt: doc.data().retiredAt }));
-    const duplicate = duplicateNameRefusal(catalogue, name, role);
+    const duplicate = duplicateNameRefusal(catalogue, name);
     if (duplicate) throw new HttpsError("already-exists", duplicate);
   }
 
@@ -358,8 +342,6 @@ export const upsertProduct = onCall({ region: FUNCTION_REGION }, async (request)
     if (existing.exists && existing.data()?.tenantId !== tenantId) {
       throw new HttpsError("permission-denied", "That product belongs to another business.");
     }
-    const refusal = catalogueWriteRefusal(role, { exists: existing.exists, sellPriceMinor });
-    if (refusal) throw new HttpsError("permission-denied", refusal);
     const now = Timestamp.now();
     transaction.set(ref, {
       id,
@@ -406,13 +388,7 @@ export const upsertProduct = onCall({ region: FUNCTION_REGION }, async (request)
  * from was not the list the customer menu grouped by.
  */
 export const upsertCategory = onCall({ region: FUNCTION_REGION }, async (request) => {
-  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-  const claims = request.auth.token;
-  const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-  const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-  const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-  if (!tenantId || !staffId) throw new HttpsError("permission-denied", "This session carries no staff claims.");
-  if (!ADMIN_ROLES.has(role)) throw new HttpsError("permission-denied", "Only an owner or manager can change product types.");
+  const { tenantId, staffId } = await menuActor(request.auth);
 
   const input = asRecord(request.data);
   const name = text(input.name);
@@ -455,13 +431,7 @@ export const upsertCategory = onCall({ region: FUNCTION_REGION }, async (request
  * and the customer menu both already filter on, so it disappears from both.
  */
 export const retireProduct = onCall({ region: FUNCTION_REGION }, async (request) => {
-  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-  const claims = request.auth.token;
-  const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-  const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-  const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-  if (!tenantId || !staffId) throw new HttpsError("permission-denied", "This session carries no staff claims.");
-  if (!ADMIN_ROLES.has(role)) throw new HttpsError("permission-denied", "Only an owner or manager can remove products.");
+  const { tenantId, staffId } = await menuActor(request.auth);
 
   const input = asRecord(request.data);
   const productId = documentId(input.productId, "productId");
@@ -497,12 +467,7 @@ export const retireProduct = onCall({ region: FUNCTION_REGION }, async (request)
 
 /** Remove a rogue catalogue record while retaining an audit copy and history. */
 export const deleteProduct = onCall({ region: FUNCTION_REGION }, async (request) => {
-  const claims = request.auth?.token;
-  const tenantId = claims?.tenant_id;
-  const staffId = claims?.staff_id;
-  if (typeof tenantId !== 'string' || typeof staffId !== 'string' || !ADMIN_ROLES.has(String(claims?.staff_role))) {
-    throw new HttpsError('permission-denied', 'Only an owner or manager can delete catalogue items.');
-  }
+  const { tenantId, staffId } = await menuActor(request.auth);
   const input = asRecord(request.data);
   const productId = documentId(input.productId, 'productId');
   if (input.confirmProductId !== productId) throw new HttpsError('invalid-argument', 'Confirm the item being deleted.');
@@ -553,17 +518,7 @@ export const deleteProduct = onCall({ region: FUNCTION_REGION }, async (request)
 export const retireMissingProducts = onCall(
   { region: FUNCTION_REGION, timeoutSeconds: 300 },
   async (request) => {
-    if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-    const claims = request.auth.token;
-    const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-    const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-    const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-    if (!tenantId || !staffId) {
-      throw new HttpsError("permission-denied", "This session carries no staff claims.");
-    }
-    if (!ADMIN_ROLES.has(role)) {
-      throw new HttpsError("permission-denied", "Only an owner or manager can retire products.");
-    }
+    const { tenantId, staffId } = await menuActor(request.auth);
 
     const input = asRecord(request.data, "Request data");
     const batchId = typeof input.batchId === "string" ? input.batchId : "";
@@ -645,17 +600,7 @@ interface DuplicateGroup {
 export const dedupeProducts = onCall(
   { region: FUNCTION_REGION, timeoutSeconds: 300 },
   async (request) => {
-    if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-    const claims = request.auth.token;
-    const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-    const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-    const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-    if (!tenantId || !staffId) {
-      throw new HttpsError("permission-denied", "This session carries no staff claims.");
-    }
-    if (!ADMIN_ROLES.has(role)) {
-      throw new HttpsError("permission-denied", "Only an owner or manager can merge duplicates.");
-    }
+    const { tenantId, staffId } = await menuActor(request.auth);
 
     const input = asRecord(request.data, "Request data");
     const dryRun = input.dryRun === true;
@@ -793,17 +738,7 @@ export const dedupeProducts = onCall(
 export const retireSeedProducts = onCall(
   { region: FUNCTION_REGION, timeoutSeconds: 120 },
   async (request) => {
-    if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
-    const claims = request.auth.token;
-    const tenantId = typeof claims.tenant_id === "string" ? claims.tenant_id : null;
-    const staffId = typeof claims.staff_id === "string" ? claims.staff_id : null;
-    const role = typeof claims.staff_role === "string" ? claims.staff_role : "";
-    if (!tenantId || !staffId) {
-      throw new HttpsError("permission-denied", "This session carries no staff claims.");
-    }
-    if (!ADMIN_ROLES.has(role)) {
-      throw new HttpsError("permission-denied", "Only an owner or manager can remove the demo products.");
-    }
+    const { tenantId, staffId } = await menuActor(request.auth);
 
     const input = asRecord(request.data, "Request data");
     const dryRun = input.dryRun === true;

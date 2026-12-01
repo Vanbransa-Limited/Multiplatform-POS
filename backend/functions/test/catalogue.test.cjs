@@ -16,7 +16,7 @@ function harness(docs) {
     data: () => docs.get(ref.path),
   }));
   db.collection = (name) => ({
-    doc: (id = `auto-${docs.size}`) => ({ id, path: `${name}/${id}` }),
+    doc: (id = `auto-${docs.size}`) => ({ id, path: `${name}/${id}`, get: async () => ({ data: () => docs.get(`${name}/${id}`) }) }),
     add: async (data) => { docs.set(`${name}/auto-${docs.size}`, data); },
     where: (field, _op, value) => ({
       get: async () => ({
@@ -256,14 +256,14 @@ test('a batch id is required, so a slip cannot retire the whole menu', async () 
   }
 });
 
-test('only an owner or manager may retire', async () => {
+test('retiring requires Menu Admin access', async () => {
   const docs = new Map();
   const restore = harness(docs);
   try {
     const keeper = { token: { tenant_id: 't1', staff_id: 's2', staff_role: 'store_keeper' } };
     await assert.rejects(
       () => retireMissingProducts.run({ auth: keeper, data: { batchId: 'b' } }),
-      /owner or manager/
+      /Menu Admin access/
     );
   } finally {
     restore();

@@ -4,6 +4,7 @@ import { FUNCTION_REGION } from '../../config/runtime';
 import { db } from '../../lib/firebase';
 import { asRecord, documentId, optionalText } from '../../shared/validation';
 import { deterministicId } from '../../shared/identifiers';
+import { menuActor } from '../../shared/menu-access';
 
 /**
  * Stock locations.
@@ -34,8 +35,8 @@ export const receivingLocation = (settings: Record<string, unknown>): 'STORE' | 
  * Anyone on the floor may *ask* for stock to move from the Store into the
  * House; only the store manager (or the owner, when they are off) approves it,
  * so nothing leaves the Store without their say. Booking a delivery in is a goods-received
- * decision and stays with stock staff. Correcting a count rewrites history, so
- * it stays with the two roles that answer for both rooms.
+ * decision and stays with stock staff. Correcting a count defaults to management;
+ * staff granted Menu Admin access may also approve that screen's counts.
  */
 const STOCK_ROLES = {
   receive: ['owner', 'manager', 'store_manager', 'store_keeper'],
@@ -259,7 +260,9 @@ export const decideStockRequest = onCall({ region: FUNCTION_REGION }, async (req
  * callable mid-service.
  */
 export const setProductTracking = onCall({ region: FUNCTION_REGION }, async (request) => {
-  const actor = stockActor(request.auth);
+  // Stock screens retain their existing access; menu editors can use both flags.
+  const actor = STOCK_ROLES.receive.some(role => role === request.auth?.token.staff_role)
+    ? stockActor(request.auth) : await menuActor(request.auth);
   const input = asRecord(request.data);
   const productId = documentId(input.productId, 'productId');
   const wantsTracking = typeof input.trackStock === 'boolean';
@@ -326,14 +329,16 @@ export const configureStock = onCall({ region: FUNCTION_REGION }, async (request
  * is reported back rather than silently skipped.
  *
  * `receive` adds to what is there. `count` sets the absolute figure, which is a
- * rewrite of history, so it carries the same rules as a single correction: the
- * owner or a store manager, and never without a reason.
+ * rewrite of history, so it requires stock management or Menu Admin access,
+ * and never happens without a reason.
  */
 export const importStock = onCall({ region: FUNCTION_REGION, timeoutSeconds: 300 }, async (request) => {
   const input = asRecord(request.data);
   const mode = String(input.mode);
   if (!['receive', 'count'].includes(mode)) throw new HttpsError('invalid-argument', 'Choose whether this sheet is a delivery or a count.');
-  const actor = stockActor(request.auth, mode === 'count' ? 'adjust' : 'receive');
+  // Menu Admin includes approving its stock counts. Delivery access is separate.
+  const actor = mode === 'count' && !STOCK_ROLES.adjust.some(role => role === request.auth?.token.staff_role)
+    ? await menuActor(request.auth) : stockActor(request.auth, mode === 'count' ? 'adjust' : 'receive');
   const branchId = documentId(input.branchId, 'branchId');
   const batchId = documentId(input.batchId, 'batchId');
   const reason = optionalText(input.reason, 'reason', 300);

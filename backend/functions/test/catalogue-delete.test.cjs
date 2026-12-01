@@ -8,7 +8,7 @@ function harness(docs) {
   const original = { collection: db.collection, runTransaction: db.runTransaction };
   const snapshot = ref => ({ ref, id: ref.id, exists: docs.has(ref.path), data: () => docs.get(ref.path) });
   db.collection = name => ({
-    doc: (id = 'audit1') => ({ id, path: `${name}/${id}` }),
+    doc: (id = 'audit1') => ({ id, path: `${name}/${id}`, get: async () => ({ data: () => docs.get(`${name}/${id}`) }) }),
     where: (field, _op, value) => ({ name, field, value }),
   });
   db.runTransaction = async fn => {
@@ -49,7 +49,8 @@ test('delete removes only catalogue/zero balance records and preserves history a
 test('role and tenant checks forbid deletion without mutation', async () => {
   const docs = base(); const restore = harness(docs);
   try {
-    for (const role of ['store_keeper', 'store_manager', 'cashier', 'supervisor']) await assert.rejects(run({ token: { ...owner.token, staff_role: role } }), /owner or manager/);
+    docs.set('tenant_settings/t1', { moduleAccess: { inventory: [] } });
+    for (const role of ['manager', 'store_keeper', 'store_manager', 'cashier', 'supervisor', 'bar_staff']) await assert.rejects(run({ token: { ...owner.token, staff_role: role } }), /Menu Admin access/);
     await assert.rejects(run({ token: { ...owner.token, tenant_id: 't2' } }), /not found/);
     assert.equal(docs.has('products/p1'), true);
   } finally { restore(); }

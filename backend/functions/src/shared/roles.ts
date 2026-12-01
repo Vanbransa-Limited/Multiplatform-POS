@@ -21,8 +21,9 @@ export const ROLE_LABELS: Record<string, string> = {
 export const STAFF_ROLES = new Set(Object.keys(ROLE_LABELS));
 
 /**
- * Roles that run the business under the owner: staff, menu, settings, money.
+ * Roles that run the business under the owner: staff, settings, money.
  * The store manager is a stock role and is deliberately not one of them.
+ * Menu Admin editing follows the business's module access instead.
  */
 export const ADMIN_ROLES = new Set(["owner", "manager"]);
 
@@ -77,4 +78,14 @@ export function canSell(settings: Record<string, unknown>, role: string): boolea
   if (role === "owner") return true;
   const roles = (settings.moduleAccess as Record<string, unknown> | undefined)?.sell;
   return Array.isArray(roles) ? roles.includes(role) : STAFF_ROLES.has(role) && role !== "manager";
+}
+
+/** Menu Admin access includes editing, using the same defaults as navigation. */
+export function canManageMenu(settings: Record<string, unknown>, role: string): boolean {
+  if (role === "owner") return true;
+  if (!STAFF_ROLES.has(role)) return false;
+  const roles = (settings.moduleAccess as Record<string, unknown> | undefined)?.inventory;
+  return Array.isArray(roles)
+    ? roles.includes(role)
+    : ["manager", "supervisor", "store_manager"].includes(role);
 }

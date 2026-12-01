@@ -3,6 +3,7 @@ import { getStockOnHand, getHouseStock, logAuditEvent } from '../db/index';
 import { pullStock, importStock, stockLocations } from '../services/stock';
 import { saveStockCount } from '../services/stock-counts';
 import { state, showNotification } from '../context';
+import { canViewTab } from '../navigation';
 import { bindPager, pagerHtml, paginate } from '../services/paginate';
 import {
   PRODUCT_NAMES_TEMPLATE_CSV,
@@ -81,27 +82,19 @@ export class InventoryView {
     });
   }
 
-  /**
-   * Menu Admin is readable by supervisors and store keepers, but the catalogue
-   * callables are owner and manager only. Without this the form filled in, the
-   * save was pressed, and only then did the server say no.
-   */
+  /** Granted Menu Admin access includes editing, regardless of staff role. */
   get canEditCatalogue() {
-    return ['Owner', 'Manager'].includes(state.currentUser?.role);
+    return Boolean(state.currentUser?.role) && canViewTab(state.currentUser.role, 'inventory');
   }
 
-  /**
-   * Approving a count posts it through importStock, which the server allows for
-   * STOCK_ROLES.adjust. In a House-only business the House is the store room, so
-   * the Store Manager approves its counts exactly as they would the Store's.
-   */
+  /** Menu editors may approve this screen's stock counts. */
   get canApproveCounts() {
-    return ['Owner', 'Manager', 'Store Manager'].includes(state.currentUser?.role);
+    return this.canEditCatalogue;
   }
 
-  /** Counted and on-menu are stock decisions, so a keeper may flip them. */
+  /** Menu access includes the Counted and On menu switches. */
   get canFlagProducts() {
-    return ['Owner', 'Manager', 'Store Manager', 'Store Keeper'].includes(state.currentUser?.role);
+    return this.canEditCatalogue;
   }
 
   async loadSubTab() {
@@ -398,7 +391,7 @@ export class InventoryView {
         <button class="sec-btn" id="ledg-import-btn">📥 Import CSV / Excel</button>
         <button class="sec-btn" id="ledg-template-btn">📄 Full template</button>
         <button class="sec-btn" id="ledg-names-template-btn">📄 Names-only template</button>` : `
-        <span class="muted" style="font-size:12px;">Viewing only — an owner or store manager changes the catalogue.</span>`}
+        <span class="muted" style="font-size:12px;">Ask the owner for Menu Admin access.</span>`}
         <input type="file" id="ledg-import-file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;">
       </div>
       <div id="ledg-import-report"></div>
@@ -914,7 +907,7 @@ Past sales keep it. You can add it again later.`)) return;
         const takeId = e.target.getAttribute('data-id');
         
         if (!this.canApproveCounts) {
-          showNotification('Only the owner, a manager or a store manager can approve stock counts.', 'error');
+          showNotification('Ask the owner for Menu Admin access.', 'error');
           return;
         }
 

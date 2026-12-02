@@ -315,6 +315,7 @@ export class ReportsView {
             ${[
               { label:'Cash', val:totals.cash, color:'#10b981', icon:'💵' },
               { label:'M-Pesa', val:totals.mpesa, color:'#6366f1', icon:'📱' },
+              { label:'Airtel Money', val:totals.airtel, color:'#ef4444', icon:'📲' },
               { label:'Card & other', val:totals.other, color:'#8b5cf6', icon:'💳' },
               { label:'Unpaid (proforma / credit)', val:totals.receivable, color:'#f59e0b', icon:'🧾' },
             ].map(pm => {

@@ -46,3 +46,26 @@ test('M-Pesa confirmation codes are normalised and malformed references are refu
   assert.equal(mpesaConfirmationCode('QGH4-21XZ9'), null);
   assert.equal(mpesaConfirmationCode(''), null);
 });
+
+test('an Airtel transaction ID is checked on its own rule, never as an M-Pesa code', async () => {
+  const { airtelReference } = await import('./tender.js');
+  const { manualReceipt } = await import('./manual-receipt.js');
+  assert.equal(airtelReference('  tst4irtel91 '), 'TST4IRTEL91');
+  assert.equal(airtelReference('ABCDEFGH'), 'ABCDEFGH');
+  for (const bad of [undefined, '', '   ', 'ABC1234', 'A'.repeat(21), 'TST-4IRTEL', 'TST 4IRTEL']) assert.equal(airtelReference(bad), null, String(bad));
+  // Eleven characters is a valid Airtel ID and exactly what the M-Pesa route refuses.
+  assert.throws(() => manualReceipt('TST4IRTEL91', '300'), /ten-character M-Pesa/);
+});
+
+test('Airtel is labelled Airtel Money everywhere and every other tender prints as before', async () => {
+  const { isAirtel, tenderLabel } = await import('./tender.js');
+  for (const method of ['airtel_money', 'AIRTEL_MONEY', 'AIRTEL']) {
+    assert.equal(isAirtel(method), true);
+    assert.equal(tenderLabel(method), 'Airtel Money');
+  }
+  for (const method of ['MPESA', 'mpesa', 'BANK_TRANSFER', 'CARD', 'CASH', '', undefined]) {
+    assert.equal(isAirtel(method), false);
+    assert.equal(tenderLabel(method), method);
+  }
+  assert.equal(mapPaymentMethod('AIRTEL_MONEY'), 'airtel_money', 'the ledger label maps back to the backend method');
+});

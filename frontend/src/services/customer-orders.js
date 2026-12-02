@@ -1,6 +1,7 @@
 import { getFirebase, currentClaims, callFunction } from './firebase.js';
 import { escapeHtml } from './print-receipt.js';
 import { isReceivable } from './takings.js';
+import { isAirtel, tenderLabel } from './tender.js';
 import { state } from '../context.js';
 import { createReceiptLookup } from './receipt-lookup.js';
 
@@ -524,7 +525,7 @@ export function renderOrderCard(order, images) {
          : ''}
        <span class="co-meta" style="margin:0">${voided
          ? `Voided${order.voidReason ? ` · ${escapeHtml(order.voidReason)}` : ''}`
-         : paid ? escapeHtml(order.paymentMethod || 'Payment recorded') : (isConsolidatedTable ? `${order.roundIds.length} bills consolidated${order.tableNumber ? ` for Table ${escapeHtml(order.tableNumber)}` : ''}` : 'Awaiting payment')}</span>`
+         : paid ? escapeHtml(tenderLabel(order.paymentMethod) || 'Payment recorded') : (isConsolidatedTable ? `${order.roundIds.length} bills consolidated${order.tableNumber ? ` for Table ${escapeHtml(order.tableNumber)}` : ''}` : 'Awaiting payment')}</span>`
     : `${closed ? '' : `${liveActions}
        <select class="co-status-select" aria-label="Order status" data-customer-order="${escapeHtml(order.id)}"><option value="">Update status…</option><option value="preparing">Preparing</option><option value="ready">Ready</option>${paid ? '<option value="completed">Completed</option>' : ''}<option value="cancelled">Cancelled</option></select>`}
        <span class="co-meta" style="margin:0">${prints ? `Printed ${prints}×` : 'Not printed'}</span>`;
@@ -549,7 +550,7 @@ export function renderOrderCard(order, images) {
         <span class="${voided ? 'co-meta' : paid ? 'co-paid' : 'co-unpaid'}">${voided
           ? 'VOIDED · nothing owed'
           : paid
-            ? `PAID${order.paymentMethod ? ` · ${escapeHtml(String(order.paymentMethod).toUpperCase())}` : ''}${order.paymentReference ? ` · ${escapeHtml(order.paymentReference)}` : ''}`
+            ? `PAID${order.paymentMethod ? ` · ${escapeHtml(isAirtel(order.paymentMethod) ? tenderLabel(order.paymentMethod) : String(order.paymentMethod).toUpperCase())}` : ''}${order.paymentReference ? ` · ${escapeHtml(order.paymentReference)}` : ''}`
             : `UNPAID${order.dueMinor ? ` · KES ${(order.dueMinor / 100).toFixed(2)} due` : ''}`}</span>
       </div>
       <div class="co-actions">${actions}</div>

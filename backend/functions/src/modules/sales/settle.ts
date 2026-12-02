@@ -25,7 +25,22 @@ import { assertSaleReceiptPrinted } from './printed-receipt';
  */
 
 /** What a receivable can be settled with. Only M-Pesa can be verified. */
-const METHODS = new Set(['mpesa', 'cash', 'card', 'bank_transfer']);
+const METHODS = new Set(['mpesa', 'cash', 'card', 'bank_transfer', 'airtel_money']);
+
+/**
+ * An Airtel Money transaction ID, in the form it is printed and searched for.
+ *
+ * There is no Airtel integration, so this is a format check only. It is kept
+ * apart from the M-Pesa code check on purpose: Airtel IDs are not ten
+ * characters, and an Airtel payment must never be filed as M-Pesa.
+ */
+export function airtelReference(value: unknown): string {
+  const reference = String(value ?? '').trim().toUpperCase();
+  if (!/^[A-Z0-9]{8,20}$/.test(reference)) {
+    throw new HttpsError('invalid-argument', 'Enter the Airtel Money transaction ID from the payment message (8 to 20 letters and numbers).');
+  }
+  return reference;
+}
 
 /** Anyone who can take money at the counter can record that it arrived. */
 export function settlingStaff(token: Record<string, unknown> | undefined) {
@@ -310,7 +325,13 @@ export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(a
   // returned, not from anything typed here.
   // Nothing here verifies a bank or card reference - there is no bank feed -
   // so whatever the cashier types is what gets recorded, including nothing.
-  let reference = method === 'mpesa' ? code : typed;
+  let reference = method === 'mpesa' ? code : method === 'airtel_money' ? airtelReference(typed) : typed;
+  // One claim per tenant and transaction ID; the tenant is in the key, so
+  // another business's use of the same ID is never read or revealed here.
+  const airtelRef = method === 'airtel_money'
+    ? db.collection('airtel_references').doc(deterministicId('airtel-ref', `${actor.tenantId}:${reference}`))
+    : null;
+  const checkoutId = typeof input.checkoutId === 'string' ? input.checkoutId : null;
 
   const saleRef = db.collection('sales').doc(saleId);
   // Derived from the transaction id, so a code finds its confirmation directly
@@ -339,6 +360,9 @@ export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(a
     }
     if (method === 'cash' && !settingsDoc.data()?.acceptedPaymentMethods?.includes('cash')) {
       throw new HttpsError('failed-precondition', 'This business does not accept cash.');
+    }
+    if (method === 'airtel_money' && !settingsDoc.data()?.acceptedPaymentMethods?.includes('airtel_money')) {
+      throw new HttpsError('failed-precondition', 'This business has not enabled Airtel Money. An owner or store manager turns it on in Settings → Payments.');
     }
     if (sale.proformaId) throw new HttpsError('failed-precondition', 'This bill belongs to a locked proforma. Record its payment in Proforma invoices.');
     if (String(sale.status).toUpperCase() === 'VOIDED') throw new HttpsError('failed-precondition', 'This order was voided.');
@@ -370,6 +394,21 @@ export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(a
     }));
     const dueMinor = outstandingMinor(payments);
     if (dueMinor <= 0) throw new HttpsError('failed-precondition', 'Nothing is outstanding on this sale.');
+
+    // One Airtel transfer may pay every round of the one bill it was claimed
+    // for (a table is several sales, settled one call each), and nothing else.
+    // Read here, written below with the payment, so the two commit together.
+    const airtelClaim = airtelRef ? await tx.get(airtelRef) : null;
+    // The checkout claimSalePayment recorded on the sale, never the caller's word alone.
+    const serverCheckout = checkoutId !== null && typeof sale.checkoutId === 'string' && sale.checkoutId === checkoutId ? sale.checkoutId : null;
+    if (airtelClaim?.exists) {
+      const claim = airtelClaim.data();
+      const sameBill = serverCheckout !== null && claim?.checkoutId === serverCheckout
+        && Array.isArray(claim?.saleIds) && claim.saleIds.includes(saleId);
+      if (!sameBill || claim?.settledSaleIds?.includes(saleId)) {
+        throw new HttpsError('failed-precondition', 'This Airtel Money transaction ID has already been recorded for another payment. Check the ID, or reconcile the earlier payment.');
+      }
+    }
 
     const now = Timestamp.now();
     let receivedMinor = dueMinor;
@@ -516,6 +555,24 @@ export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(a
       createdAt: now,
       result,
     });
+
+    if (airtelRef && airtelClaim) {
+      const claim = airtelClaim.data();
+      if (claim) {
+        tx.update(airtelRef, { settledSaleIds: [...(claim.settledSaleIds || []), saleId],
+          paymentIds: [...(claim.paymentIds || []), settlementRef.id], updatedAt: now });
+      } else {
+        // The bill this checkout reserved; a sale settled outside one is a bill of its own,
+        // with no checkout, so no other sale can ever join it.
+        const bill = serverCheckout !== null && Array.isArray(sale.checkoutSaleIds) ? sale.checkoutSaleIds : [saleId];
+        tx.create(airtelRef, {
+          tenantId: actor.tenantId, branchId: sale.branchId ?? null, reference, checkoutId: serverCheckout,
+          saleIds: bill.includes(saleId) ? bill : [...bill, saleId],
+          settledSaleIds: [saleId], paymentIds: [settlementRef.id],
+          createdByStaffId: actor.staffId, createdAt: now, updatedAt: now,
+        });
+      }
+    }
 
     tx.create(db.collection('audit_logs').doc(), {
       tenantId: actor.tenantId,

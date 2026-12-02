@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 
 import "@/ui/styles.css";
@@ -10,6 +10,13 @@ import { SelectControls } from "@/components/select-controls";
 export const metadata: Metadata = {
   title: "KPOS Pro — KRA eTIMS Multi-Platform POS",
   description: "Vanbransa ProPos — offline-first point of sale for bar and restaurant service.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#140e08",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

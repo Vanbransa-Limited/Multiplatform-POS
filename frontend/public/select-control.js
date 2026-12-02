@@ -224,23 +224,39 @@ export function installSelectControls(root = document) {
     select.addEventListener('input', sync); select.addEventListener('change', sync); select.addEventListener('focus', focus); select.addEventListener('click', click); select.addEventListener('invalid', invalid);
   }
   const scan = node => {
-    if (!(node instanceof Element) && node !== root) return;
-    if (node.matches?.('select')) enhance(node);
-    node.querySelectorAll?.('select').forEach(enhance);
+    if (node instanceof Element) {
+      if (node.tagName === 'SELECT') { enhance(node); return; }
+      // Product cards, cart items, and leaf nodes never hold <select> elements;
+      // skipping them avoids 48+ subtree scans on every catalogue render or tap.
+      if (!node.childElementCount || node.classList.contains('product-card') || node.classList.contains('cart-item')) return;
+      node.querySelectorAll('select').forEach(enhance);
+      return;
+    }
+    if (node === root) node.querySelectorAll?.('select').forEach(enhance);
   };
   scan(root);
   const observer = new MutationObserver(changes => {
     let removed = false;
+    let toSync = null;
+    const queueSync = select => { (toSync ||= new Set()).add(select); };
     for (const change of changes) {
-      if (change.type === 'childList') { change.addedNodes.forEach(scan); removed ||= change.removedNodes.length > 0; }
-      const target = change.target.nodeType === 3 ? change.target.parentElement : change.target;
-      const select = target?.closest?.('select');
-      if (select) {
-        if (select.multiple || select.size > 1) records.get(select)?.destroy();
-        else { enhance(select); records.get(select)?.sync(); }
+      if (change.type === 'childList') {
+        if (change.addedNodes.length) change.addedNodes.forEach(scan);
+        removed ||= change.removedNodes.length > 0;
       }
-      if (target?.matches?.('fieldset')) target.querySelectorAll('select').forEach(select => records.get(select)?.sync());
+      const target = change.target.nodeType === 3 ? change.target.parentElement : change.target;
+      if (!target || target.nodeType !== 1) continue;
+      if (target.tagName === 'SELECT' || target.tagName === 'OPTION' || target.tagName === 'OPTGROUP') {
+        const select = target.tagName === 'SELECT' ? target : target.closest('select');
+        if (select) {
+          if (select.multiple || select.size > 1) records.get(select)?.destroy();
+          else { enhance(select); queueSync(select); }
+        }
+      } else if (target.tagName === 'FIELDSET') {
+        target.querySelectorAll('select').forEach(queueSync);
+      }
     }
+    if (toSync) toSync.forEach(select => records.get(select)?.sync());
     if (removed) for (const [select, record] of records) if (!select.isConnected) record.destroy();
   });
   observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'required', 'hidden', 'style', 'class', 'label', 'selected', 'multiple', 'size', 'aria-label'] });

@@ -287,6 +287,156 @@
   -webkit-tap-highlight-color: transparent;
   user-select: none;
 }
+
+/* Rendering containment & GPU optimizations for entry-level 7" Android tablets
+   (e.g. Modio M797: 1024x600 / 600x1024, Cortex-A53 + Mali GPU).
+   Isolates layout/paint inside columns and cards so cart taps never reflow the
+   catalogue grid, and defers off-screen card rendering below the initial fold. */
+.till-catalogue-col,
+.till-cart-col,
+.product-card,
+.cart-item,
+.co-card,
+.tab-card {
+  contain: layout style paint;
+}
+
+@supports (content-visibility: auto) {
+  .product-grid .product-card:nth-child(n+13) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 220px;
+  }
+  .co-grid .co-card:nth-child(n+5),
+  .tab-card:nth-child(n+5) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 210px;
+  }
+}
+
+@supports not (content-visibility: auto) {
+  .product-grid .product-card:nth-child(n+13),
+  .co-grid .co-card:nth-child(n+5),
+  .tab-card:nth-child(n+5) {
+    contain: layout style paint;
+  }
+}
+
+/* Remove expensive full-screen backdrop-filter Gaussian blurs and multi-layer
+   shadows on touch/compact tablets so modals and sign-in open in <16ms on Mali GPUs. */
+@media (any-pointer: coarse), (max-width: 1024px) {
+  .modal,
+  .pin-switcher-content,
+  .mcs-overlay,
+  .product-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .modal {
+    background: rgba(8, 5, 3, 0.92);
+    transition: opacity 0.12s linear;
+  }
+  .pin-switcher-content {
+    background: rgba(24, 15, 8, 0.96) !important;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65) !important;
+  }
+  .mcs-overlay {
+    background: rgba(8, 5, 3, 0.9);
+  }
+  .modal-content,
+  .mcs-sheet {
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72) !important;
+  }
+}
+
+/* Compact product cards on narrow/portrait touch screens (removes inherited 345px void). */
+@media screen and (max-width: 767px) {
+  .product-card {
+    height: auto;
+    min-height: 178px;
+    padding: 10px;
+  }
+  .product-card .card-media {
+    height: 88px !important;
+    margin-bottom: 6px !important;
+  }
+  .product-card h4 {
+    font-size: 13px;
+    line-height: 1.25;
+  }
+}
+
+/* 7-inch tablet portrait (e.g. Modio M797 ~600px wide): 3 columns fit 9 products at once. */
+@media screen and (min-width: 520px) and (max-width: 767px) {
+  .product-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .product-card {
+    min-height: 172px;
+    padding: 9px;
+  }
+  .product-card .card-media {
+    height: 82px !important;
+  }
+}
+
+/* 7-inch tablet landscape (e.g. Modio M797 1024x600 / 960x600 with short viewport height). */
+@media screen and (min-width: 768px) and (max-height: 680px) {
+  .tab-view {
+    padding: 8px;
+  }
+  .till-grid {
+    grid-template-columns: minmax(0, 1fr) 308px;
+    gap: 10px;
+    height: calc(100dvh - 76px);
+  }
+  .till-search-bar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .cat-filters {
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .cat-filters .filter-chip {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+    gap: 8px;
+  }
+  .product-card {
+    padding: 9px;
+    height: 174px;
+    min-height: 174px;
+  }
+  .product-card .card-media {
+    height: 76px !important;
+    margin-bottom: 6px !important;
+  }
+  .product-card h4 {
+    font-size: 12px;
+    line-height: 1.2;
+  }
+  .product-card .sku {
+    font-size: 10px;
+  }
+  .product-card .card-footer {
+    font-size: 12px;
+  }
+  #till-sale-panel .cart-header { padding: 8px 14px; }
+  #till-sale-panel .till-tab-bar { padding: 8px 14px 4px; }
+  #till-sale-panel .cart-list { padding: 6px 14px 8px; gap: 8px; }
+  #till-sale-panel .cart-item { padding: 8px; gap: 8px; }
+  #till-sale-panel .ci-thumb { width: 38px; height: 38px; }
+  #till-sale-panel .cart-customer-section { padding: 6px 14px; }
+  #till-sale-panel .cart-summary { padding: 8px 14px 10px; }
+  #till-sale-panel .summary-row.total span:last-child { font-size: 18px; }
+  #till-sale-panel .checkout-btn, #till-sale-panel #till-add-to-tab-btn { min-height: 44px; font-size: 14px; }
+}
+
 /* Stock counts stay readable beside the quantity being entered. */
 .stock-count-sheet .pos-table { width: 100%; }
 .stock-count-actions { position: sticky; bottom: 0; padding-block: 10px; background: var(--bg-secondary, #1a1006); }

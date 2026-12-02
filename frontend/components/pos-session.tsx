@@ -157,7 +157,13 @@ export function PosSessionProvider({ children }: { children: ReactNode }) {
     if (!user || user.role === 'Bar Staff') return;
 
     let timer = window.setTimeout(signOut, IDLE_LIMIT_MS);
+    let lastReset = Date.now();
     const reset = () => {
+      const now = Date.now();
+      // pointermove, touchmove, and scroll fire 60-120x/sec on a tablet; avoid
+      // tearing down and re-allocating timers on every frame while scrolling.
+      if (now - lastReset < 10_000) return;
+      lastReset = now;
       window.clearTimeout(timer);
       timer = window.setTimeout(signOut, IDLE_LIMIT_MS);
     };

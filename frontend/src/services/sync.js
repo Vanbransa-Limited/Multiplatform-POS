@@ -373,8 +373,11 @@ export class SyncManager {
     this.schedulerId = setInterval(() => {
       this.syncOutbox().catch(() => {});
       // Prices were read only at page load, so a tablet left open all day kept
-      // ringing yesterday's menu. Five minutes keeps it close at little cost.
-      if (++ticks % 30 === 0) void this.refreshCatalogue();
+      // ringing yesterday's menu. Five minutes keeps it close at little cost,
+      // and pausing while backgrounded avoids waking low-power tablet CPUs.
+      if (++ticks % 30 === 0 && (typeof document === 'undefined' || !document.hidden)) {
+        void this.refreshCatalogue();
+      }
     }, 10000);
   }
 

@@ -934,6 +934,8 @@ export class TillView {
     }
     const { houseStockByProduct, barcodeByProduct, categoryMap } = this;
     const fragment = document.createDocumentFragment();
+    const cardNodesByProduct = new Map();
+    const badgedProductIds = new Set();
 
     const inCartByProduct = new Map();
     for (const item of this.cart || []) {
@@ -941,6 +943,7 @@ export class TillView {
       if (pid) inCartByProduct.set(pid, (inCartByProduct.get(pid) || 0) + Number(item.qty || 0));
     }
 
+    let cardIndex = 0;
     for (const prod of page.rows) {
       const productId = String(prod.id);
       const name = String(prod.name ?? 'Unnamed product');
@@ -989,18 +992,25 @@ export class TillView {
         </div>
       `;
 
-      // Only the current page gets image elements; off-screen images load on demand.
+      // Only the current page gets image elements; prioritize the first row and
+      // keep trailing cards lazy so budget tablets do not decode 48 images at once.
       const media = card.querySelector('.card-media');
+      const badge = media.querySelector('.product-in-cart-badge');
       if (imageData) {
-        const badge = media.querySelector('.product-in-cart-badge');
         const image = document.createElement('img');
         image.src = imageData;
         image.alt = '';
-        image.loading = 'lazy';
+        image.width = 160;
+        image.height = 112;
+        image.loading = cardIndex < 6 ? 'eager' : 'lazy';
         image.decoding = 'async';
+        image.fetchPriority = cardIndex < 6 ? 'high' : 'low';
         image.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:8px';
         media.replaceChildren(image, badge);
       }
+      cardIndex += 1;
+      cardNodesByProduct.set(productId, { card, badge });
+      if (inCartQty > 0) badgedProductIds.add(productId);
       card.addEventListener('click', () => {
         this.addToCart(normalizedProduct);
       });
@@ -1017,6 +1027,8 @@ export class TillView {
     if (!page.total) grid.textContent = 'No products match your search.';
     this.renderedProductGrid = grid;
     this.renderedProducts = page.rows;
+    this.cardNodesByProduct = cardNodesByProduct;
+    this.badgedProductIds = badgedProductIds;
     this.renderProductPager(page);
   }
 
@@ -1298,13 +1310,35 @@ export class TillView {
   }
 
   syncProductCardBadges() {
-    const grid = document.getElementById('till-prod-grid');
-    if (!grid) return;
     const inCartByProduct = new Map();
     for (const item of this.cart || []) {
       const pid = String(item.product?.id ?? '');
       if (pid) inCartByProduct.set(pid, (inCartByProduct.get(pid) || 0) + Number(item.qty || 0));
     }
+    if (this.cardNodesByProduct?.size) {
+      const prevBadged = this.badgedProductIds || new Set();
+      const nextBadged = new Set();
+      const apply = (pid, qty) => {
+        const entry = this.cardNodesByProduct.get(pid);
+        if (!entry) return;
+        const active = qty > 0;
+        entry.card.classList.toggle('in-cart', active);
+        if (entry.badge) {
+          entry.badge.classList.toggle('hidden', !active);
+          const nextText = active ? `×${qty}` : '';
+          if (entry.badge.textContent !== nextText) entry.badge.textContent = nextText;
+        }
+        if (active) nextBadged.add(pid);
+      };
+      for (const pid of prevBadged) {
+        if (!inCartByProduct.has(pid)) apply(pid, 0);
+      }
+      for (const [pid, qty] of inCartByProduct) apply(pid, qty);
+      this.badgedProductIds = nextBadged;
+      return;
+    }
+    const grid = document.getElementById('till-prod-grid');
+    if (!grid) return;
     grid.querySelectorAll('.product-card').forEach((card) => {
       const pid = String(card.getAttribute('data-id') ?? '');
       const qty = inCartByProduct.get(pid) || 0;
@@ -1321,15 +1355,13 @@ export class TillView {
     this.persistDraft();
     this.syncProductCardBadges();
     const count = this.cart.reduce((sum, item) => sum + Number(item.qty || 0), 0);
+    const countText = `${count} ${count === 1 ? 'Item' : 'Items'}`;
     const cartCount = document.getElementById('cart-item-count');
-    if (cartCount) cartCount.textContent = `${count} ${count === 1 ? 'Item' : 'Items'}`;
+    if (cartCount && cartCount.textContent !== countText) cartCount.textContent = countText;
     const mobileSummary = document.getElementById('mobile-sale-summary');
     if (mobileSummary) {
-      mobileSummary.textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
-    }
-    const cartCountBadge = document.getElementById('cart-item-count');
-    if (cartCountBadge) {
-      cartCountBadge.textContent = `${count} ${count === 1 ? 'Item' : 'Items'}`;
+      const mobileText = `${count} ${count === 1 ? 'item' : 'items'}`;
+      if (mobileSummary.textContent !== mobileText) mobileSummary.textContent = mobileText;
     }
     const list = document.getElementById('cart-list');
     const payBtn = document.getElementById('till-pay-now-btn');
@@ -1375,7 +1407,7 @@ export class TillView {
           <button type="button" class="cart-item-remove ci-discount-remove" data-idx="${index}">Remove</button>
         </div>
       ` : `
-        <div class="ci-thumb">${item.product.image_data ? `<img src="${item.product.image_data}" alt="">` : escapeHtml(initials)}</div>
+        <div class="ci-thumb">${item.product.image_data ? `<img src="${item.product.image_data}" alt="" width="48" height="48" loading="lazy" decoding="async">` : escapeHtml(initials)}</div>
         <div class="ci-body">
           <div class="ci-top">
             <span class="cart-item-title">${escapeHtml(item.product.name)}</span>

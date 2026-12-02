@@ -442,7 +442,7 @@ export function visibleOrders(orders, branchId, { tab = 'all', search = '', allB
 const thumbFor = (order, images) => {
   const url = images?.get((order.lines || [])[0]?.productId);
   const photo = typeof url === 'string' && /^(https:\/\/|\/(?!\/))/.test(url)
-    ? `<img src="${escapeHtml(url)}" alt="">`
+    ? `<img src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`
     : '';
   return `<div class="co-thumb" aria-hidden="true">🍽️${photo}</div>`;
 };

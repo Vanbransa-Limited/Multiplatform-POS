@@ -52,7 +52,10 @@ export class TabManagementView {
     window.addEventListener('pos:tables-updated', this.onTablesUpdated);
     this.container.querySelector('#tabs-search').addEventListener('input', (event) => {
       this.search = event.target.value;
-      this.renderList();
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => {
+        if (!this.disposed) this.renderList();
+      }, 80);
     });
     this.container.querySelector('#tabs-check-saved').addEventListener('click', () => void this.checkSavedOrders());
 
@@ -169,6 +172,7 @@ export class TabManagementView {
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this.searchTimer);
     window.removeEventListener('pos:tables-updated', this.onTablesUpdated);
   }
 

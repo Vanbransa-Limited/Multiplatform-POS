@@ -74,7 +74,10 @@ export class OrdersView {
     this.bindEvents();
     this.renderStkRecovery();
     void this.runStkRecovery().catch(() => this.renderStkRecovery());
-    this.refreshTimer = setInterval(() => { void this.refreshBoard(); }, 60_000);
+    this.refreshTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void this.refreshBoard();
+    }, 60_000);
     this.renderCustomerBoard();
     this.proformaRegister = new ProformaRegister(this.container.querySelector('#orders-proformas'), { selectedId: this.proformaId });
     void this.proformaRegister.load();
@@ -118,7 +121,7 @@ export class OrdersView {
     }
   }
 
-  dispose() { this.disposed = true; clearInterval(this.refreshTimer); this.stopOrders?.(); this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
+  dispose() { this.disposed = true; clearInterval(this.refreshTimer); clearTimeout(this.searchTimer); this.stopOrders?.(); this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
 
   async refreshBoard() {
     if (this.refreshing || this.disposed) return;
@@ -1044,7 +1047,10 @@ export class OrdersView {
     this.container.querySelector('#customer-orders-search').addEventListener('input', (event) => {
       this.customerSearch = event.target.value;
       this.customerPage = 1;
-      this.renderCustomerBoard();
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => {
+        if (!this.disposed) this.renderCustomerBoard();
+      }, 80);
     });
     this.container.querySelector('#orders-sort').addEventListener('change', (event) => {
       this.orderSort = event.target.value;

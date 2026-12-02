@@ -717,3 +717,225 @@ test('a partly used receipt still pays what it has left, exactly as before', asy
     assert.equal(docs.get(`payment_receipt_claims/${deterministicId('mpesa-receipt', 't1:PARTCODE01')}`).allocatedMinor, 40000);
   } finally { restore(); }
 });
+
+// Airtel Money: recorded on the cashier's word, never as M-Pesa, and one
+// transaction ID pays one bill. All IDs below are invented fixtures.
+const { airtelReference } = require('../lib/modules/sales/settle');
+const airtelOn = (docs, tenant = 't1') => { docs.get(`tenant_settings/${tenant}`).acceptedPaymentMethods.push('airtel_money'); return docs; };
+const claimOf = (tenant, reference) => `airtel_references/${deterministicId('airtel-ref', `${tenant}:${reference}`)}`;
+const settlements = docs => [...docs.values()].filter(row => row.source === 'sale_settlement');
+const secondSale = (docs, uuid = 'uuid-2', amountMinor = 20000) => {
+  const id = deterministicId('sale', `t1:${uuid}`);
+  docs.set(`sales/${id}`, { tenantId: 't1', branchId: 'b1', invoiceNumber: `INV-${uuid}`, totalMinor: amountMinor });
+  docs.set(`payments/${id}_payment_01`, { tenantId: 't1', saleId: id, method: 'credit', amountMinor });
+  return id;
+};
+
+test('an Airtel reference is trimmed, uppercased and checked on its own format', () => {
+  assert.equal(airtelReference('  tst4irtel9  '), 'TST4IRTEL9');
+  assert.equal(airtelReference('ABCDEFGH'), 'ABCDEFGH');
+  assert.equal(airtelReference('A'.repeat(20)), 'A'.repeat(20));
+  for (const bad of [undefined, '', '   ', 'ABC1234', 'A'.repeat(21), 'TST-4IRTEL', 'TST 4IRTEL', 'TST4IRTEL€']) {
+    assert.throws(() => airtelReference(bad), /Airtel Money transaction ID/, String(bad));
+  }
+});
+
+test('Airtel settles an existing order as airtel_money, unverified, without creating a sale or an M-Pesa record', async () => {
+  const docs = airtelOn(base()); const restore = harness(docs);
+  try {
+    const before = [...docs.keys()].filter(key => key.startsWith('sales/')).length;
+    const result = await settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'airtel-1', method: 'airtel_money', reference: ' tst4irtel9 ' } });
+    assert.equal(result.method, 'airtel_money');
+    assert.equal(result.reference, 'TST4IRTEL9');
+    assert.equal(result.verified, false);
+    assert.equal(result.settledMinor, 50000);
+    assert.equal(result.outstandingMinor, 0);
+    const [row] = settlements(docs);
+    assert.equal(row.method, 'airtel_money');
+    assert.equal(row.reference, 'TST4IRTEL9');
+    assert.equal(row.verified, false);
+    assert.equal(row.receiptAllocationId, undefined);
+    assert.equal(docs.get(`payments/${SALE_ID}_payment_01`).settledMethod, 'airtel_money');
+    assert.equal([...docs.keys()].filter(key => key.startsWith('sales/')).length, before, 'no new sale');
+    assert.ok(![...docs.keys()].some(key => /^(payment_intents|mpesa_|mpesa_receipt)/.test(key)), 'no M-Pesa proof or register entry');
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID]);
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).paymentIds, [result.paymentId]);
+  } finally { restore(); }
+});
+
+test('Airtel is refused, with nothing written, until the business enables it or with a bad reference', async () => {
+  const cases = [
+    [base(), 'TST4IRTEL9', /not enabled Airtel Money/],
+    [airtelOn(base()), undefined, /Airtel Money transaction ID/],
+    [airtelOn(base()), '   ', /Airtel Money transaction ID/],
+    [airtelOn(base()), 'TST-4IRTEL', /Airtel Money transaction ID/],
+    [airtelOn(base()), 'SHORT1', /Airtel Money transaction ID/],
+  ];
+  for (const [docs, reference, error] of cases) {
+    const restore = harness(docs);
+    try {
+      const keys = docs.size;
+      await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'r1', method: 'airtel_money', reference } }), error);
+      assert.equal(docs.size, keys);
+      assert.equal(docs.get(`payments/${SALE_ID}_payment_01`).settledAt, undefined);
+    } finally { restore(); }
+  }
+});
+
+test('an Airtel retry returns the first settlement and never claims the reference twice', async () => {
+  const docs = airtelOn(base()); const restore = harness(docs);
+  try {
+    const input = { saleUuid: 'uuid-1', requestId: 'airtel-lost-response', method: 'airtel_money', reference: 'TST4IRTEL9' };
+    const first = await settleSale.run({ auth, data: input });
+    assert.deepEqual(await settleSale.run({ auth, data: input }), first);
+    assert.equal(settlements(docs).length, 1);
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID]);
+  } finally { restore(); }
+});
+
+test('an Airtel reference cannot pay another sale, or the same sale again under a new request', async () => {
+  const docs = airtelOn(base()); secondSale(docs); const restore = harness(docs);
+  try {
+    await settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'a', method: 'airtel_money', reference: 'TST4IRTEL9' } });
+    await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-2', requestId: 'b', method: 'airtel_money', reference: 'tst4irtel9' } }), /already been recorded/);
+    assert.equal(settlements(docs).length, 1);
+  } finally { restore(); }
+
+  // Same sale, new request id, while it still owes: the claim refuses it even
+  // before the outstanding check would.
+  const again = airtelOn(base());
+  again.set(claimOf('t1', 'TST4IRTEL9'), { tenantId: 't1', checkoutId: 'bill', saleIds: [SALE_ID], settledSaleIds: [SALE_ID], paymentIds: ['earlier'] });
+  const restoreAgain = harness(again);
+  try {
+    await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'c', checkoutId: 'bill', method: 'airtel_money', reference: 'TST4IRTEL9' } }), /already been recorded/);
+    assert.equal(settlements(again).length, 0);
+  } finally { restoreAgain(); }
+});
+
+test('one Airtel transfer pays every round of the bill it was claimed for, and nothing outside it', async () => {
+  const docs = airtelOn(base()); const second = secondSale(docs); secondSale(docs, 'uuid-3'); const restore = harness(docs);
+  try {
+    await claimSalePayment.run({ auth, data: { saleUuids: ['uuid-1', 'uuid-2'], checkoutId: 'table-bill', method: 'airtel_money' } });
+    const data = { checkoutId: 'table-bill', method: 'airtel_money', reference: 'TST4IRTEL9' };
+    await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-1', requestId: 'table-bill-0' } });
+    await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-2', requestId: 'table-bill-1' } });
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID, second]);
+    await assert.rejects(settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-3', requestId: 'table-bill-2' } }), /already been recorded/);
+    assert.equal(settlements(docs).length, 2);
+  } finally { restore(); }
+});
+
+test('another business can record the same Airtel ID independently, and learns nothing about this one', async () => {
+  const docs = airtelOn(base());
+  const otherSale = deterministicId('sale', 't2:uuid-1');
+  docs.set(`sales/${otherSale}`, { tenantId: 't2', branchId: 'b2', totalMinor: 30000 });
+  docs.set(`payments/${otherSale}_payment_01`, { tenantId: 't2', saleId: otherSale, method: 'credit', amountMinor: 30000 });
+  docs.set('tenant_settings/t2', { acceptedPaymentMethods: ['airtel_money'] });
+  const restore = harness(docs);
+  try {
+    await settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'r', method: 'airtel_money', reference: 'TST4IRTEL9' } });
+    const other = { token: { tenant_id: 't2', staff_id: 's2', staff_role: 'cashier' } };
+    const result = await settleSale.run({ auth: other, data: { saleUuid: 'uuid-1', requestId: 'r', method: 'airtel_money', reference: 'TST4IRTEL9' } });
+    assert.equal(result.settledMinor, 30000);
+    assert.notEqual(claimOf('t1', 'TST4IRTEL9'), claimOf('t2', 'TST4IRTEL9'));
+    assert.equal(docs.get(claimOf('t2', 'TST4IRTEL9')).tenantId, 't2');
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID]);
+  } finally { restore(); }
+});
+
+test('bank, card and M-Pesa settlements are untouched by the Airtel claim register', async () => {
+  for (const [method, reference] of [['bank_transfer', 'TST4IRTEL9'], ['card', 'TST4IRTEL9']]) {
+    const docs = airtelOn(base()); const restore = harness(docs);
+    try {
+      const result = await settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'r', method, reference } });
+      assert.equal(result.method, method);
+      assert.equal(result.verified, false);
+      assert.ok(![...docs.keys()].some(key => key.startsWith('airtel_references/')));
+    } finally { restore(); }
+  }
+  // An Airtel-length ID is still refused on the M-Pesa route.
+  const docs = airtelOn(base()); const restore = harness(docs);
+  try {
+    await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'r', method: 'mpesa', reference: 'TST4IRTEL91' } }), /ten-character M-Pesa/);
+  } finally { restore(); }
+});
+
+test('a checkout ID the server never recorded cannot widen an Airtel claim to another sale', async () => {
+  const docs = airtelOn(base()); secondSale(docs); const restore = harness(docs);
+  try {
+    // No claimSalePayment: the caller just names a checkout for both sales.
+    const data = { checkoutId: 'forged-bill', method: 'airtel_money', reference: 'TST4IRTEL9' };
+    await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-1', requestId: 'f1' } });
+    const claim = docs.get(claimOf('t1', 'TST4IRTEL9'));
+    assert.equal(claim.checkoutId, null, 'only a server-recorded checkout is stored');
+    assert.deepEqual(claim.saleIds, [SALE_ID]);
+    await assert.rejects(settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-2', requestId: 'f2' } }), /already been recorded/);
+    assert.equal(settlements(docs).length, 1);
+  } finally { restore(); }
+});
+
+test('reusing an Airtel claim needs both the claim checkout and the sale\'s current server checkout', async () => {
+  const docs = airtelOn(base()); const second = secondSale(docs); const restore = harness(docs);
+  try {
+    await claimSalePayment.run({ auth, data: { saleUuids: ['uuid-1', 'uuid-2'], checkoutId: 'bill-x' } });
+    await settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'x0', checkoutId: 'bill-x', method: 'airtel_money', reference: 'TST4IRTEL9' } });
+    // Past the device lock, so only the claim itself decides. A different checkout name is refused.
+    docs.get(`sales/${second}`).checkoutExpiresAt = { toMillis: () => 0 };
+    await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-2', requestId: 'x1', checkoutId: 'bill-y', method: 'airtel_money', reference: 'TST4IRTEL9' } }), /already been recorded/);
+    // The round has since moved to another bill on the server; naming the old checkout is not enough.
+    Object.assign(docs.get(`sales/${second}`), { checkoutId: 'bill-z', checkoutExpiresAt: { toMillis: () => 0 } });
+    await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-2', requestId: 'x1', checkoutId: 'bill-x', method: 'airtel_money', reference: 'TST4IRTEL9' } }), /already been recorded/);
+    assert.equal(settlements(docs).length, 1);
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID]);
+  } finally { restore(); }
+});
+
+test('a mixed bill settles each unpaid round once: paid rounds, retries and resumed checkouts add nothing extra', async () => {
+  const docs = airtelOn(base()); const second = secondSale(docs); const third = secondSale(docs, 'uuid-3', 15000);
+  const restore = harness(docs);
+  try {
+    await claimSalePayment.run({ auth, data: { saleUuids: ['uuid-1', 'uuid-2', 'uuid-3'], checkoutId: 'mixed' } });
+    // Round 2 was already paid in cash on this checkout.
+    await settleSale.run({ auth, data: { saleUuid: 'uuid-2', requestId: 'cash', checkoutId: 'mixed', method: 'cash' } });
+    const data = { checkoutId: 'mixed', method: 'airtel_money', reference: 'TST4IRTEL9' };
+    const first = await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-1', requestId: 'mixed-0' } });
+    // The Airtel ID cannot touch the paid round.
+    await assert.rejects(settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-2', requestId: 'mixed-1' } }), /Nothing is outstanding/);
+    // The checkout is interrupted, then resumed: the lost round replays, the last one settles once.
+    assert.deepEqual(await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-1', requestId: 'mixed-0' } }), first);
+    await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-3', requestId: 'mixed-2' } });
+    await assert.rejects(settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-3', requestId: 'mixed-2-again' } }), /already been recorded|Nothing is outstanding/);
+    const airtel = settlements(docs).filter(row => row.method === 'airtel_money');
+    assert.deepEqual(airtel.map(row => row.amountMinor).sort(), [15000, 50000]);
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID, third]);
+    assert.equal(outstandingMinor([...docs.values()].filter(row => [SALE_ID, second, third].includes(row.saleId))), 0);
+  } finally { restore(); }
+});
+
+test('re-claiming the same checkout with an extra sale cannot widen the Airtel bill it was first used on', async () => {
+  const docs = airtelOn(base()); const second = secondSale(docs); const extra = secondSale(docs, 'uuid-3'); const restore = harness(docs);
+  try {
+    await claimSalePayment.run({ auth, data: { saleUuids: ['uuid-1', 'uuid-2'], checkoutId: 'grow' } });
+    const data = { checkoutId: 'grow', method: 'airtel_money', reference: 'TST4IRTEL9' };
+    await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-1', requestId: 'grow-0' } });
+    // The same checkout is claimed again, now carrying a sale the transfer never paid for.
+    await claimSalePayment.run({ auth, data: { saleUuids: ['uuid-2', 'uuid-3'], checkoutId: 'grow' } });
+    assert.equal(docs.get(`sales/${extra}`).checkoutId, 'grow');
+    await assert.rejects(settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-3', requestId: 'grow-1' } }), /already been recorded/);
+    await settleSale.run({ auth, data: { ...data, saleUuid: 'uuid-2', requestId: 'grow-2' } });
+    assert.deepEqual(docs.get(claimOf('t1', 'TST4IRTEL9')).settledSaleIds, [SALE_ID, second]);
+    assert.equal(settlements(docs).length, 2);
+  } finally { restore(); }
+});
+
+test('a sale its Airtel ID already settled cannot reuse that ID when a new balance appears on it', async () => {
+  const docs = airtelOn(base()); const restore = harness(docs);
+  try {
+    await claimSalePayment.run({ auth, data: { saleUuids: ['uuid-1'], checkoutId: 'again' } });
+    const data = { saleUuid: 'uuid-1', checkoutId: 'again', method: 'airtel_money', reference: 'TST4IRTEL9' };
+    await settleSale.run({ auth, data: { ...data, requestId: 'again-0' } });
+    docs.set(`payments/${SALE_ID}_payment_late`, { tenantId: 't1', saleId: SALE_ID, method: 'credit', amountMinor: 5000 });
+    await assert.rejects(settleSale.run({ auth, data: { ...data, requestId: 'again-1' } }), /already been recorded/);
+    assert.equal(settlements(docs).length, 1);
+  } finally { restore(); }
+});

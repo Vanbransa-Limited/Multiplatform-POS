@@ -13,8 +13,22 @@ test('tenderTotals splits every tender and keeps receivables out of collected', 
   ]);
 
   assert.deepEqual(totals, {
-    cash: 100, mpesa: 50, other: 25, receivable: 1000, collected: 175
+    cash: 100, mpesa: 50, airtel: 0, other: 25, receivable: 1000, collected: 175
   });
+});
+
+test('Airtel Money is its own tender in the summary, not M-Pesa or card, and counts once in collected', () => {
+  const totals = tenderTotals([
+    { method: 'AIRTEL_MONEY', amount: 300 },
+    { method: 'MPESA', amount: 50 },
+    { method: 'CARD', amount: 25 },
+    { method: 'CREDIT', amount: 300, settled_at: '2026-12-01T10:00:00.000Z' },
+  ]);
+  assert.equal(totals.airtel, 300);
+  assert.equal(totals.mpesa, 50);
+  assert.equal(totals.other, 25);
+  assert.equal(totals.receivable, 0);
+  assert.equal(totals.collected, 375);
 });
 
 test('a settled proforma leaves the receivables and lands under what paid it', () => {

@@ -278,6 +278,7 @@ export class FinanceView {
       '          <div class="fin-tender-summary">',
       '            <span class="fin-tender-pill">M-Pesa: <strong id="fin-mpesa" style="color:#e8a535;">0 KES</strong></span>',
       '            <span class="fin-tender-pill">Cash: <strong id="fin-cash" style="color:#f5ece0;">0 KES</strong></span>',
+      '            <span class="fin-tender-pill">Airtel Money: <strong id="fin-airtel" style="color:#f5ece0;">0 KES</strong></span>',
       '            <span class="fin-tender-pill">Bank: <strong id="fin-bank" style="color:#f5ece0;">0 KES</strong></span>',
       '            <span class="fin-tender-pill">Card: <strong id="fin-other" style="color:#f5ece0;">0 KES</strong></span>',
       '          </div>',
@@ -548,6 +549,7 @@ export class FinanceView {
       set('fin-net', fmtKes(net));
       set('fin-cash', fmtKes(cash));
       set('fin-mpesa', fmtKes(mpesa));
+      set('fin-airtel', fmtKes(report.airtel ?? 0));
       set('fin-bank', fmtKes(report.bank));
       set('fin-other', fmtKes(other));
       set('fin-collected', fmtKes(collected));

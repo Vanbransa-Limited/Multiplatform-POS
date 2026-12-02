@@ -20,6 +20,17 @@ export function mpesaConfirmationCode(value) {
   return /^[A-Z0-9]{6,32}$/.test(code) ? code : null;
 }
 
+/** An Airtel Money transaction ID; the same rule settleSale applies. Never an M-Pesa code. */
+export function airtelReference(value) {
+  const reference = String(value || '').trim().toUpperCase();
+  return /^[A-Z0-9]{8,20}$/.test(reference) ? reference : null;
+}
+
+export const isAirtel = (method) => String(method || '').toUpperCase().includes('AIRTEL');
+
+/** How a tender reads on paper. Only Airtel is renamed; every other receipt prints as it always has. */
+export const tenderLabel = (method) => (isAirtel(method) ? 'Airtel Money' : method);
+
 /** Local tender codes -> the methods the backend will accept. */
 const PAYMENT_METHOD_MAP = {
   CASH: 'cash',

@@ -161,3 +161,13 @@ test('a staff discount is printed so the lines reconcile to the total', () => {
   assert.doesNotMatch(html, /Staff discount/);
   assert.doesNotMatch(renderReceiptHtml({ ...receipt, discountTotal: 0 }), /Discount</);
 });
+
+test('an Airtel payment prints as Airtel Money, never as the raw enum, and other tenders are unchanged', () => {
+  for (const paymentMethod of ['airtel_money', 'AIRTEL_MONEY']) {
+    const html = renderReceiptHtml({ ...receipt, paymentMethod, paymentReference: 'TST4IRTEL91' });
+    assert.ok(html.includes('<b>Settlement:</b> Airtel Money'));
+    assert.ok(!/airtel_money/i.test(html));
+    assert.ok(renderReceiptHtml({ ...ticket, paymentMethod }).includes('PAID Airtel Money'));
+  }
+  assert.ok(renderReceiptHtml(receipt).includes('<b>Settlement:</b> MPESA'));
+});

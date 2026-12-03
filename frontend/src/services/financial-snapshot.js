@@ -11,6 +11,9 @@ const isMpesa = value => methodOf(value).replace(/[^A-Z]/g, '').includes('MPESA'
 // A transfer settles against a statement line, not a provider callback, so it
 // is counted separately from card takings even though both are "not cash".
 const isBank = value => methodOf(value).includes('BANK');
+// Mobile money, but not M-Pesa: its own tile, never folded into M-Pesa, bank or card.
+const isAirtel = value => methodOf(value).includes('AIRTEL');
+const bucketOf = value => isMpesa(value) ? 'mpesa' : isAirtel(value) ? 'airtel' : isBank(value) ? 'bank' : methodOf(value) === 'CASH' ? 'cash' : 'other';
 const credit = value => ['CREDIT', 'PROFORMA'].includes(methodOf(value));
 const refKey = value => String(value || '').trim().toUpperCase();
 
@@ -200,7 +203,7 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   // Broken down, so a zero on a method card can be read against what is held.
   const heldByMethod = {};
   for (const p of heldPayments) {
-    const bucket = isMpesa(p.method) ? 'mpesa' : isBank(p.method) ? 'bank' : methodOf(p.method) === 'CASH' ? 'cash' : 'other';
+    const bucket = bucketOf(p.method);
     heldByMethod[bucket] = (heldByMethod[bucket] || 0) + minor(p.amount);
   }
   for (const bucket of Object.keys(heldByMethod)) heldByMethod[bucket] /= 100;
@@ -321,9 +324,9 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   const outsideWindow = receipts.filter(p => Number.isFinite(timestamp(p.received_at))
     && !inRange(p.received_at));
   const outsideMinor = outsideWindow.reduce((sum, p) => sum + minor(p.amount), 0);
-  const totalsMinor = { cash: 0, mpesa: 0, bank: 0, other: 0 };
+  const totalsMinor = { cash: 0, mpesa: 0, airtel: 0, bank: 0, other: 0 };
   for (const p of payments) {
-    const bucket = isMpesa(p.method) ? 'mpesa' : isBank(p.method) ? 'bank' : methodOf(p.method) === 'CASH' ? 'cash' : 'other';
+    const bucket = bucketOf(p.method);
     totalsMinor[bucket] += minor(p.amount);
   }
   const gross = sales.reduce((sum, s) => sum + minor(s.subtotal ?? s.grand_total), 0) / 100;
@@ -470,8 +473,8 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
     session,
     gross, discounts, net: sales.reduce((sum, s) => sum + minor(s.grand_total), 0) / 100,
     cash: totalsMinor.cash / 100, mpesa: totalsMinor.mpesa / 100,
-    bank: totalsMinor.bank / 100, other: totalsMinor.other / 100,
-    collected: (totalsMinor.cash + totalsMinor.mpesa + totalsMinor.bank + totalsMinor.other) / 100,
+    airtel: totalsMinor.airtel / 100, bank: totalsMinor.bank / 100, other: totalsMinor.other / 100,
+    collected: (totalsMinor.cash + totalsMinor.mpesa + totalsMinor.airtel + totalsMinor.bank + totalsMinor.other) / 100,
     staffRundown,
     staffScope: scope || null,
     // Filled in by the loader with what it managed to refresh. Declared here so
@@ -528,7 +531,7 @@ export function financialAnswer(m, question = 'summary') {
     : '';
   const review = m.receiptReviewCount ? ` ${m.receiptReviewCount} receipt conflict(s) require review and are excluded from money received.` : '';
   const coverage = `${m.dataSource || ''} Period: ${m.startStr} to ${m.endStr}.${when}${who}${held}${stray}${missed}${review}`;
-  const summary = `${m.paymentCount} confirmed payments received: ${fmt(m.collected)}. Cash: ${fmt(m.cash)}; M-Pesa: ${fmt(m.mpesa)}; bank transfer: ${fmt(m.bank ?? 0)}; card/other: ${fmt(m.other)}. ${m.count} completed sales: ${fmt(m.net)}. Payments received and sales booked are different totals.`;
+  const summary = `${m.paymentCount} confirmed payments received: ${fmt(m.collected)}. Cash: ${fmt(m.cash)}; M-Pesa: ${fmt(m.mpesa)}; Airtel Money: ${fmt(m.airtel ?? 0)}; bank transfer: ${fmt(m.bank ?? 0)}; card/other: ${fmt(m.other)}. ${m.count} completed sales: ${fmt(m.net)}. Payments received and sales booked are different totals.`;
   if (/proforma|profoma/i.test(question)) return `${coverage}\nProforma invoices are kept in their standalone register and locked on issue. Outstanding across all invoice dates: ${fmt(m.proformaOutstanding || 0)}. Proforma payments received in this period: ${fmt(m.proformaReceived || 0)}, already included in total received and the relevant payment method. Issuing an invoice does not add to sales or money received.\n${summary}`;
   const reconciliation = `${fmt(m.unmatched)} received without a matching sale/order record. Failed/cancelled attempts: ${fmt(m.failed)}; ${m.pendingCount || 0} unpaid order(s): ${fmt(m.pending)} unreceived. Neither failed attempts nor unpaid orders are counted as collected money.`;
   if (/discount/i.test(question)) return `${coverage}\nRecorded sales discounts: ${fmt(m.discounts)} on gross sales of ${fmt(m.gross)}.`;

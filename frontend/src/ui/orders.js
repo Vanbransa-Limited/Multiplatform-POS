@@ -29,7 +29,8 @@ import { enqueuePrintJob, isStationOnline } from '../services/print-queue';
 import { requirePrintedReceipt } from './checkout-print';
 import { escapeHtml, renderEtrBlock } from '../services/print-receipt';
 import { etrFor, generateEtr } from '../services/etr';
-import { cashIsEnabled } from '../services/payment-settings';
+import { cashIsEnabled, airtelIsEnabled } from '../services/payment-settings';
+import { airtelReference } from '../services/tender';
 import { createMobileFilters } from './mobile-filters';
 import { catalogueCartLines } from '../services/service-charges';
 import { ProformaRegister } from './proformas';
@@ -365,6 +366,13 @@ export class OrdersView {
                 <div>
                   <h4>Bank Transfer</h4>
                   <p>Reference from the statement</p>
+                </div>
+              </div>
+              <div class="payment-method-card" data-settle-method="airtel_money" role="tab" aria-selected="false" ${airtelIsEnabled() ? '' : 'hidden'}>
+                <span style="font-size:20px;">📲</span>
+                <div>
+                  <h4>Airtel Money</h4>
+                  <p>Already paid — enter the Airtel transaction ID</p>
                 </div>
               </div>
               <div class="payment-method-card" data-settle-method="cash" role="tab" aria-selected="false" ${cashIsEnabled() ? '' : 'hidden'}>
@@ -759,6 +767,8 @@ export class OrdersView {
     // pulled, so a render-time check kept offering cash to cash-off businesses.
     modal.querySelectorAll('[data-pay-method="cash"], [data-settle-method="cash"]')
       .forEach((card) => { card.hidden = !cashIsEnabled(); });
+    modal.querySelectorAll('[data-settle-method="airtel_money"]')
+      .forEach((card) => { card.hidden = !airtelIsEnabled(); });
     modal.style.display = 'flex';
     modal.classList.add('active');
   }
@@ -1285,13 +1295,14 @@ export class OrdersView {
       bank_transfer: ['Bank reference on the transfer (optional)', 'Recorded exactly as typed, so the transfer on the statement can be matched back to this invoice. Nothing verifies it here.'],
       cash: ['Who received it, or a note (optional)', 'Recorded as cash taken at the counter, on the word of whoever is signed in.'],
       card: ['Terminal approval code (optional)', 'Records money the card terminal already took. There is no card integration.'],
+      airtel_money: ['Airtel transaction ID, 8–20 letters and numbers', 'Records an Airtel Money payment already received. Nothing verifies it with Airtel, and each transaction ID can pay only one bill.'],
     }[method];
 
     reference.placeholder = copy[0];
     reference.hidden = method === 'cash';
     const label = this.container.querySelector('label[for="settle-reference"]');
     label.hidden = method === 'cash';
-    label.textContent = { mpesa: 'M-Pesa confirmation code', bank_transfer: 'Bank reference (optional)', card: 'Card terminal reference (optional)' }[method] || 'Reference';
+    label.textContent = { mpesa: 'M-Pesa confirmation code', bank_transfer: 'Bank reference (optional)', card: 'Card terminal reference (optional)', airtel_money: 'Airtel Money transaction ID' }[method] || 'Reference';
     note.textContent = copy[1];
   }
 
@@ -1689,8 +1700,18 @@ export class OrdersView {
       this.container.querySelector('#settle-message').textContent = 'Reconnect and save every round to the server before taking M-Pesa payment.';
       return;
     }
+    // Only the server can tell whether an Airtel ID already paid another bill,
+    // so a round it has never seen cannot be settled with one on the device.
+    if (method === 'airtel_money' && rounds.some(round => !round.synced_at)) {
+      this.container.querySelector('#settle-message').textContent = 'Reconnect and save every round to the server before recording Airtel Money.';
+      return;
+    }
     const reference = this.container.querySelector('#settle-reference').value.trim().toUpperCase();
     const message = this.container.querySelector('#settle-message');
+    if (method === 'airtel_money') {
+      if (!airtelIsEnabled()) { message.textContent = 'This business has not enabled Airtel Money. An owner or store manager turns it on in Settings → Payments.'; return; }
+      if (!airtelReference(reference)) { message.textContent = 'Enter the Airtel Money transaction ID from the payment message (8 to 20 letters and numbers).'; return; }
+    }
     let receipt;
     if (method === 'mpesa') {
       try { receipt = manualReceipt(reference, this.container.querySelector('#settle-receipt-amount').value); }

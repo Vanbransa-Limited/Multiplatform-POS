@@ -8,6 +8,7 @@
  */
 
 import QRCode from 'qrcode';
+import { tenderLabel } from './tender.js';
 
 const MONEY = (value) => {
   const amount = Number(value);
@@ -98,7 +99,7 @@ export function renderKitchenTicketHtml(payload) {
     <div style="font-size:13px; margin-bottom:8px;">
       <div><b>Customer:</b> ${escapeHtml(payload.customerName)}</div>
       <div><b>Placed:</b> ${escapeHtml(payload.placedAt)}</div>
-      <div><b>Payment:</b> ${payload.paid ? `PAID ${escapeHtml(payload.paymentMethod || '')}` : payload.onTab ? 'ON TAB' : 'UNPAID - COLLECT AT COUNTER'}</div>
+      <div><b>Payment:</b> ${payload.paid ? `PAID ${escapeHtml(tenderLabel(payload.paymentMethod) || '')}` : payload.onTab ? 'ON TAB' : 'UNPAID - COLLECT AT COUNTER'}</div>
       ${payload.copy > 1 ? `<div style="font-weight:bold;">*** REPRINT - COPY ${escapeHtml(payload.copy)} ***</div>` : ''}
     </div>
     <div class="receipt-divider"></div>
@@ -161,7 +162,7 @@ export function renderReceiptHtml(payload) {
     </div>
     <div class="receipt-divider"></div>
     <div style="font-size:13px; margin-bottom: 8px;">
-      <div><b>Settlement:</b> ${payload.unpaid ? 'UNPAID - ' : ''}${escapeHtml(payload.paymentMethod)}</div>
+      <div><b>Settlement:</b> ${payload.unpaid ? 'UNPAID - ' : ''}${escapeHtml(tenderLabel(payload.paymentMethod))}</div>
       ${payload.paymentReference ? `<div><b>Ref:</b> ${escapeHtml(payload.paymentReference)}</div>` : ''}
       ${payload.unpaid ? `<div style="font-weight:bold;">BALANCE DUE: KES ${MONEY(payload.grandTotal)}</div>` : ''}
     </div>

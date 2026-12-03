@@ -29,7 +29,7 @@ export function saleTimestamp(sale) {
  * how a drawer reconciles short.
  */
 export function tenderTotals(payments) {
-  const totals = { cash: 0, mpesa: 0, other: 0, receivable: 0, collected: 0 };
+  const totals = { cash: 0, mpesa: 0, airtel: 0, other: 0, receivable: 0, collected: 0 };
 
   for (const payment of payments || []) {
     const method = String(payment?.method || '').toUpperCase();
@@ -42,11 +42,12 @@ export function tenderTotals(payments) {
     if (isReceivable(method)) totals.receivable += amount;
     else if (method === 'CASH') totals.cash += amount;
     else if (method.includes('MPESA')) totals.mpesa += amount;
+    else if (method.includes('AIRTEL')) totals.airtel += amount;
     // Card, bank and anything added later. Dropping these made the split
     // quietly disagree with what was taken.
     else totals.other += amount;
   }
 
-  totals.collected = totals.cash + totals.mpesa + totals.other;
+  totals.collected = totals.cash + totals.mpesa + totals.airtel + totals.other;
   return totals;
 }

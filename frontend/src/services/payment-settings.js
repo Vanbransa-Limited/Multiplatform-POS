@@ -10,6 +10,8 @@ export function cachedAcceptedMethods() {
   } catch { return []; }
 }
 
+export const airtelIsEnabled = () => cachedAcceptedMethods().includes('airtel_money');
+
 export async function pullPaymentSettings() {
   const fb = await getFirebase();
   const claims = await currentClaims();
@@ -19,6 +21,8 @@ export async function pullPaymentSettings() {
   const settings = doc.data();
   const enabled = settings.cashEnabled === true && settings.acceptedPaymentMethods?.includes('cash') === true;
   tenantStorage.setItem('pos_cash_enabled', String(enabled));
+  // Cached at boot too, not only when Settings opens, so Orders offers what the business accepts.
+  tenantStorage.setItem('pos_accepted_methods', JSON.stringify(Array.isArray(settings.acceptedPaymentMethods) ? settings.acceptedPaymentMethods : []));
   return enabled;
 }
 

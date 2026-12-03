@@ -567,3 +567,25 @@ test('unpaid bills keep every cashier who served them, so a combined table names
   assert.deepEqual(byRef.COUNTER.staff_ids, ['jane']);
   assert.deepEqual(byRef.MENU.staff_ids, []);
 });
+
+test('Airtel Money has its own total, is never counted as M-Pesa, bank or card, and each payment counts once', () => {
+  const report = snapshot({
+    serverSales: [{ id: 'server', tenantId: 'tenant', idempotencyKey: 'uuid', status: 'completed', soldAt: date, subtotalMinor: 100000, totalMinor: 100000 }],
+    localSales: [{ id: 'local', tenant_id: 'tenant', sale_uuid: 'uuid', status: 'COMPLETED', sold_at: date, grand_total: 1000 }],
+    // The settlement as the till mirrors it and as the server holds it: one payment.
+    localPayments: [{ id: 'airtel-settlement', sale_id: 'local', amount: 300, method: 'AIRTEL_MONEY', reference: 'TST4IRTEL91' }],
+    serverPayments: [
+      { id: 'airtel-settlement', tenantId: 'tenant', saleId: 'server', status: 'completed', amountMinor: 30000, method: 'airtel_money', reference: 'TST4IRTEL91', paidAt: date },
+      { id: 'bank', tenantId: 'tenant', saleId: 'server', method: 'bank_transfer', amountMinor: 40000, paidAt: date },
+      { id: 'card', tenantId: 'tenant', saleId: 'server', method: 'card', amountMinor: 20000, paidAt: date },
+      { id: 'cash', tenantId: 'tenant', saleId: 'server', method: 'cash', amountMinor: 10000, paidAt: date },
+    ],
+  });
+  assert.equal(report.airtel, 300);
+  assert.equal(report.mpesa, 0);
+  assert.equal(report.bank, 400);
+  assert.equal(report.other, 200);
+  assert.equal(report.cash, 100);
+  assert.equal(report.collected, 1000);
+  assert.match(financialAnswer(report, 'summary'), /Airtel Money: /);
+});

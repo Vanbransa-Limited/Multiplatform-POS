@@ -6,7 +6,10 @@ import { freeSettledTab, readOpenTabs } from '../services/tab-edit';
 import { pullOpenOrders, collapseOpenOrders } from '../services/open-orders';
 import { activeTenantId, pullSales } from '../services/catalogue';
 import { DEVICE_ID, callFunction } from '../services/firebase';
-import { heldRounds, releaseReason, releaseTarget, releasedUnpaid } from '../services/table-release';
+import { heldRounds, releaseTarget, releasedUnpaid } from '../services/table-release';
+
+// The server still records a reason; staff are not asked for one.
+const RELEASE_REASON = 'Released for the next customer; bill to be paid from Orders';
 
 /**
  * Tab Management: every open table on one screen.
@@ -106,23 +109,19 @@ export class TabManagementView {
     const target = releaseTarget(tab, { online: navigator.onLine !== false });
     if (target.blocked) { showNotification(target.blocked, 'warning'); return; }
     const kes = `KES ${(target.dueMinor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
-    const answer = window.prompt(`Release Table ${target.tableNumber} for the next customer?\n\n`
-      + `${kes} stays owed on ${this.refFor(tab) || 'this bill'}. Nothing is paid or voided; pay it later from Orders.\n\n`
-      + 'Reason (3 to 200 characters):', '');
-    if (answer === null) return;
-    const { reason, error } = releaseReason(answer);
-    if (error) { showNotification(error, 'warning'); return; }
     this.releasing = true;
     // showNotification renders HTML; table names are typed by staff.
     const table = escapeHtml(target.tableNumber);
     try {
       const result = await callFunction('releaseTable', { tenantId: await activeTenantId(), branchId: state.currentBranch?.id,
-        tableNumber: target.tableNumber, tabId: target.tabId, reason });
+        tableNumber: target.tableNumber, tabId: target.tabId, reason: RELEASE_REASON });
       showNotification(`Table ${table} released. ${kes} stays owed on ${escapeHtml(this.refFor(tab) || 'the bill')}; pay it from Orders.`, 'success');
       if (result?.replayed) showNotification('It had already been released; nothing was recorded twice.', 'info');
       // Bring the release stamp down so this till frees the table now, not at the next sync.
       await pullSales(undefined, undefined, { tableNumber: target.tableNumber, branchId: state.currentBranch?.id }).catch(() => null);
       await freeSettledTab(tab.id).catch(() => null);
+      const ref = this.refFor(tab);
+      if (ref) { window.location.assign(`/orders?order=${encodeURIComponent(ref)}`); return; }
       await this.refreshTabs();
       await this.renderReleased();
     } catch (failure) {

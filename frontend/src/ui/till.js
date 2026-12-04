@@ -3531,10 +3531,15 @@ export class TillView {
     const norm = (val) => String(val ?? '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/^table\s*/, '');
     const activeNorm = norm(this.activeTable);
     const byTab = this.activeTabId ? await db.sales.where('tab_id').equals(this.activeTabId).toArray() : [];
+    // Same rule as readOpenTabs: only this branch's table, never a released tab or a
+    // late round held for review. Those stay owed in Orders but are another bill.
+    const branchId = state.currentBranch?.id;
     const byTable = (activeNorm && typeof db.sales.filter === 'function')
-      ? await db.sales.filter((sale) => norm(sale.table_no) === activeNorm).toArray()
+      ? await db.sales.filter((sale) => norm(sale.table_no) === activeNorm && (!branchId || sale.branch_id === branchId)).toArray()
       : [];
-    const rounds = [...new Map([...byTab, ...byTable].map((s) => [s.id, s])).values()];
+    const seen = [...new Map([...byTab, ...byTable].map((s) => [s.id, s])).values()];
+    const released = new Set(seen.filter(s => s.table_release || s.sync_hold).map(s => s.tab_id).filter(Boolean));
+    const rounds = seen.filter(s => !s.table_release && !s.sync_hold && !released.has(s.tab_id));
     if (!rounds.length) return own;
 
     const ledger = await db.payments.where('sale_id').anyOf(rounds.map(sale => sale.id)).toArray();
@@ -3563,17 +3568,19 @@ export class TillView {
     const rounds = [];
     for (const id of ids) rounds.push(await state.syncManager.publishSale(id));
     this.settlementRequestId ||= crypto.randomUUID();
+    const owedMinor = async round => (await db.payments.where('sale_id').equals(round.id).toArray())
+      .filter(p => isReceivable(p.method) && !p.settled_at).reduce((sum, p) => sum + toMinor(p.amount), 0);
+    // The server refuses the reservation unless it owes exactly what this till is collecting.
+    let expectedMinor = 0;
+    for (const round of rounds) expectedMinor += await owedMinor(round);
     const claim = await claimSalePayment({ saleUuids: rounds.map(round => round.sale_uuid),
-      checkoutId: this.settlementRequestId, deviceId: DEVICE_ID, method: 'mpesa' });
+      checkoutId: this.settlementRequestId, deviceId: DEVICE_ID, method: 'mpesa', expectedMinor });
     this.receiptCheckoutRoundIds ||= ids;
     this.receiptCheckoutTotalMinor ||= claim.dueMinor;
     let availableMinor = Infinity, appliedMinor = 0, last;
     for (const round of rounds) {
       if (availableMinor <= 0) break;
-      const ledger = await db.payments.where('sale_id').equals(round.id).toArray();
-      const due = ledger.filter(p => isReceivable(p.method) && !p.settled_at)
-        .reduce((sum, p) => sum + toMinor(p.amount), 0);
-      if (!due) continue;
+      if (!(await owedMinor(round))) continue;
       last = await settleSale({ saleUuid: round.sale_uuid, checkoutId: this.settlementRequestId,
         requestId: `${this.settlementRequestId}-${reference}-${round.sale_uuid}`, method: 'mpesa', reference,
         receiptAmountMinor });

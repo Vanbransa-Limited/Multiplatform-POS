@@ -16,6 +16,7 @@ function main() {
     ['backend/functions/e2e/esther-receipt-reconciliation.cjs'],
     ['backend/functions/e2e/internal-receipts.cjs'],
     ['backend/functions/e2e/airtel-settlement.cjs'],
+    ['backend/functions/e2e/mpesa-incidents.cjs'],
     ['backend/functions/e2e/seed-settings.mjs', tokens],
     ['frontend/e2e/settings-rules-check.mjs', tokens],
     ['backend/functions/e2e/checkout-print.cjs'],

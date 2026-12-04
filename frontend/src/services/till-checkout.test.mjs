@@ -17,8 +17,46 @@ test('Till checkout filters the same zero adjustment as Orders while preserving 
     payments:{where:()=>({anyOf:()=>({toArray:async()=>payments}),equals:id=>({toArray:async()=>payments.filter(row=>row.sale_id===id)})})},
     sale_lines:{where:()=>({equals:()=>({toArray:async()=>[{product_id:'prod-staff-discount',unit_price:0,line_total:0,qty:1}]})})}};
   const body=source.slice(source.indexOf('  async roundsBeingSettled()'),source.indexOf('\n  async settlePendingByCode()')).replace('async roundsBeingSettled()','async function roundsBeingSettled()');
-  const run=new Function('db','saleAsOrder','billableCheckoutRounds',`return ${body}`)(db,saleAsOrder,billableCheckoutRounds);
+  const run=new Function('db','saleAsOrder','billableCheckoutRounds','state',`return ${body}`)(db,saleAsOrder,billableCheckoutRounds,{currentBranch:{id:'b1'}});
   assert.deepEqual(await run.call({activeTabId:'tab'}),['r0','r1','r2']);
+});
+
+// Incident 3-4 Dec 2026: Table 5 (KES 700, 2 rounds) and Table 6 (KES 300) stayed owed after
+// M-Pesa. Matching by table label also swept in other bills that only share the label.
+test('Till pays only this table bill: never a released tab, a held late round or another branch at the same table number', async()=>{
+  const sale=(id,tab_id,grand_total,extra={})=>({id,sale_uuid:'u-'+id,tab_id,table_no:'Table 5',branch_id:'b1',grand_total,status:'PENDING_PAYMENT',synced_at:'server',...extra});
+  const rows=[
+    sale('released-old','tab-old',500,{table_release:{id:'rel',at:'2026-12-02'}}),
+    sale('released-sibling','tab-old',250),
+    sale('held-late','tab-held',150,{synced_at:null,sync_hold:'table_released'}),
+    sale('other-branch','tab-b2',900,{branch_id:'b2'}),
+    sale('r1','tab-5',400),sale('r2','tab-5',300),
+  ];
+  const payments=rows.map(row=>({sale_id:row.id,method:'PROFORMA',amount:row.grand_total}));
+  const db={sales:{where:()=>({equals:tab=>({toArray:async()=>rows.filter(row=>row.tab_id===tab)})}),
+    filter:fn=>({toArray:async()=>rows.filter(fn)}),bulkGet:async ids=>ids.map(id=>rows.find(row=>row.id===id))},
+    payments:{where:()=>({anyOf:ids=>({toArray:async()=>payments.filter(row=>ids.includes(row.sale_id))})})}};
+  const body=source.slice(source.indexOf('  async roundsBeingSettled()'),source.indexOf('\n  async settlePendingByCode()')).replace('async roundsBeingSettled()','async function roundsBeingSettled()');
+  const run=new Function('db','saleAsOrder','billableCheckoutRounds','state',`return ${body}`)(db,saleAsOrder,billableCheckoutRounds,{currentBranch:{id:'b1'}});
+  assert.deepEqual((await run.call({activeTabId:'tab-5',activeTable:'Table 5'})).sort(),['r1','r2']);
+  // A recovered tab has no local header id: the label alone must still stop at this bill.
+  assert.deepEqual((await run.call({activeTabId:null,activeTable:'5'})).sort(),['r1','r2']);
+});
+
+test('Till code payment reserves the bill at the amount this till shows, so a wider bill is refused before money moves', async()=>{
+  const start=source.indexOf('  async settlePendingByCode()');
+  const body=source.slice(start,source.indexOf('\n  async settlePendingOrder()',start)).replace('async settlePendingByCode()','async function settlePendingByCode()');
+  const nodes=new Map([['pay-mpesa-code',{value:'TESTA00001'}],['pay-mpesa-amount',{value:'700'}],['checkout-due-amount',{}]]);
+  const rounds={r1:{id:'r1',sale_uuid:'u1'},r2:{id:'r2',sale_uuid:'u2'}};
+  const due={r1:400,r2:300};
+  const claims=[];
+  const db={payments:{where:()=>({equals:id=>({toArray:async()=>[{method:'PROFORMA',amount:due[id]}]})})}};
+  const run=new Function('manualReceipt','document','firebaseConfigured','showNotification','state','claimSalePayment','DEVICE_ID','db','isReceivable','toMinor','settleSale','recordReceiptSettlement',`return ${body}`)(
+    manualReceipt,{getElementById:id=>nodes.get(id)},true,()=>{},{syncManager:{publishSale:async id=>rounds[id]}},
+    async input=>{claims.push(input);throw Error('The amount due changed. Refresh orders before taking payment.');},'device',db,
+    method=>method==='PROFORMA',toMinor,async()=>{throw Error('settleSale must not run');},async()=>{});
+  await assert.rejects(run.call({roundsBeingSettled:async()=>['r1','r2'],totals:{total:700},releaseHeldLease(){}}),/amount due changed/);
+  assert.equal(claims[0].expectedMinor,70000);
 });
 
 test('Till STK carries the reserved saved-bill UUIDs, original total and no new service surcharge', async()=>{

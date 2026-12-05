@@ -3,7 +3,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { FUNCTION_REGION } from '../../config/runtime';
 import { db } from '../../lib/firebase';
 import { deterministicId } from '../../shared/identifiers';
-import { readReceiptUsage, receiptTarget } from '../../shared/mpesa-receipt';
+import { readReceiptUsage, receiptTarget, type ReceiptUsage } from '../../shared/mpesa-receipt';
 import { asRecord, documentId, minorUnits } from '../../shared/validation';
 import { SELLING_ROLES } from './constants';
 
@@ -12,6 +12,9 @@ export function receiptCode(value: unknown): string {
   if (!/^[A-Z0-9]{10}$/.test(code)) throw new HttpsError('invalid-argument', 'Enter the ten-character M-Pesa confirmation code.');
   return code;
 }
+
+/** A code this business has never recorded: only its first use may set the receipt total. */
+export const RECEIPT_AMOUNT_REQUIRED = 'receipt_amount_required';
 
 const LOOK_ALIKE = [['O', '0'], ['I', '1', 'L'], ['S', '5'], ['B', '8'], ['Z', '2']];
 
@@ -132,7 +135,9 @@ export async function readReceiptBalance(tx: Transaction, tenantId: string, code
       if (control?.entryMode === 'recorded_only') {
         throw new HttpsError('not-found', 'No saved M-Pesa payment matches this code. Check the code or have the received payment reconciled into the register. No payment was applied.');
       }
-      if (manualAmountMinor === undefined) throw new HttpsError('failed-precondition', 'Enter the amount on the M-Pesa receipt.');
+      if (manualAmountMinor === undefined) {
+        throw new HttpsError('failed-precondition', 'Enter the amount on the M-Pesa receipt.', { reason: RECEIPT_AMOUNT_REQUIRED });
+      }
       // A brand-new typed code that is one misread away from a recorded one is that receipt again.
       const twins = lookAlikeCodes(code);
       // getAll() with no references throws; a code with no misreadable
@@ -166,6 +171,48 @@ export async function readReceiptBalance(tx: Transaction, tenantId: string, code
 const kes = (minor: number) => `KES ${(minor / 100).toFixed(2)}`;
 const TARGET_COLLECTIONS: Record<string, string> = { sale: 'sales', proforma: 'proformas', customer_order: 'customer_orders' };
 
+/** Every bill a receipt has paid, from its claim or, for older receipts, its payment rows. */
+function receiptTargets(usage: ReceiptUsage): string[] {
+  return [...new Set<string>([
+    ...(Array.isArray(usage.claim?.targets) ? usage.claim.targets : []),
+    ...usage.payments.map(receiptTarget),
+  ].filter(Boolean))];
+}
+
+/**
+ * Names staff can check, read only on request. A bill is named only when it
+ * belongs to this business; anything else, or anything unreadable, is "another bill".
+ */
+async function targetLabels(tx: Transaction, tenantId: string, targets: string[], currentTarget?: string) {
+  const refs = targets.map(target => {
+    const split = target.indexOf(':'), collection = TARGET_COLLECTIONS[target.slice(0, split)];
+    return target !== currentTarget && collection && split > 0 ? db.collection(collection).doc(target.slice(split + 1)) : null;
+  });
+  const wanted = refs.filter((ref): ref is FirebaseFirestore.DocumentReference => ref !== null);
+  const docs = wanted.length ? await tx.getAll(...wanted) : [];
+  let read = 0;
+  return targets.map((target, index) => {
+    if (target === currentTarget) return 'this bill';
+    if (!refs[index]) return 'another bill';
+    const data = docs[read++]?.data();
+    const name = data?.tenantId === tenantId ? data.invoiceNumber || data.invoice?.number || data.ref : null;
+    return typeof name === 'string' && name ? name : 'another bill';
+  });
+}
+
+/** Where a receipt's money went, for the cashier deciding whether to use it again. */
+export async function receiptAllocations(tx: Transaction, tenantId: string, usage: ReceiptUsage, limit = 10) {
+  const paid = new Map<string, number>();
+  for (const row of usage.payments) {
+    const target = receiptTarget(row), amount = Number(row.amountMinor);
+    if (target && Number.isSafeInteger(amount) && amount > 0) paid.set(target, (paid.get(target) || 0) + amount);
+  }
+  const targets = receiptTargets(usage), shown = targets.slice(0, limit);
+  const labels = await targetLabels(tx, tenantId, shown);
+  return { allocations: shown.map((target, index) => ({ bill: labels[index], amountMinor: paid.get(target) ?? null })),
+    moreAllocations: targets.length - shown.length };
+}
+
 /**
  * Why a receipt cannot pay this bill, in figures staff can check. Reads only
  * on the refusal path, before any write, and names an earlier bill only when
@@ -174,23 +221,9 @@ const TARGET_COLLECTIONS: Record<string, string> = { sale: 'sales', proforma: 'p
  */
 export async function describeReceiptUse(tx: Transaction, tenantId: string,
   balance: Pick<Awaited<ReturnType<typeof readReceiptBalance>>, 'usage' | 'amountMinor' | 'allocatedMinor' | 'verified'>, currentTarget?: string) {
-  const targets: string[] = [...new Set<string>(Array.isArray(balance.usage.claim?.targets) && balance.usage.claim.targets.length
-    ? balance.usage.claim.targets : balance.usage.payments.map(receiptTarget).filter(Boolean))];
+  const targets = receiptTargets(balance.usage);
   const shown = targets.slice(0, 3);
-  const refs = shown.map(target => {
-    const split = target.indexOf(':'), collection = TARGET_COLLECTIONS[target.slice(0, split)];
-    return target !== currentTarget && collection && split > 0 ? db.collection(collection).doc(target.slice(split + 1)) : null;
-  });
-  const wanted = refs.filter((ref): ref is FirebaseFirestore.DocumentReference => ref !== null);
-  const docs = wanted.length ? await tx.getAll(...wanted) : [];
-  let read = 0;
-  const names = shown.map((target, index) => {
-    if (target === currentTarget) return 'this bill';
-    if (!refs[index]) return 'another bill';
-    const data = docs[read++]?.data();
-    const name = data?.tenantId === tenantId ? data.invoiceNumber || data.invoice?.number || data.ref : null;
-    return typeof name === 'string' && name ? name : 'another bill';
-  });
+  const names = await targetLabels(tx, tenantId, shown, currentTarget);
   const others = targets.length - shown.length;
   const where = names.length ? ` on ${[...new Set(names)].join(', ')}${others > 0 ? ` and ${others} other bill${others === 1 ? '' : 's'}` : ''}` : '';
   return `That M-Pesa receipt has no unallocated money left: ${balance.verified ? 'received' : 'recorded'} ${kes(balance.amountMinor)}, `
@@ -237,10 +270,23 @@ export const lookupMpesaReceipt = onCall({ region: FUNCTION_REGION, timeoutSecon
   }
   const input = asRecord(request.data), reference = receiptCode(input.reference);
   const branchId = documentId(input.branchId, 'branchId');
+  const tenantId = String(token.tenant_id);
   return db.runTransaction(async tx => {
-    const balance = await readReceiptBalance(tx, String(token.tenant_id), reference, branchId, undefined, input.receiptAmountMinor);
-    return { reference, receivedMinor: balance.amountMinor, allocatedMinor: balance.allocatedMinor,
-      availableMinor: balance.availableMinor, verified: balance.verified,
+    let balance;
+    try {
+      balance = await readReceiptBalance(tx, tenantId, reference, branchId, undefined, input.receiptAmountMinor);
+    } catch (error) {
+      // Not an error for a preview: the till asks for the amount on the message.
+      if (error instanceof HttpsError && (error.details as { reason?: unknown } | undefined)?.reason === RECEIPT_AMOUNT_REQUIRED) {
+        return { reference, status: 'new' as const };
+      }
+      throw error;
+    }
+    // A brand-new receipt previewed with its amount has spent nothing yet.
+    const history = balance.manualEntry ? { allocations: [], moreAllocations: 0 } : await receiptAllocations(tx, tenantId, balance.usage);
+    return { reference, status: balance.manualEntry ? 'new' as const : balance.availableMinor > 0 ? 'available' as const : 'exhausted' as const,
+      receivedMinor: balance.amountMinor, allocatedMinor: balance.allocatedMinor,
+      availableMinor: balance.availableMinor, verified: balance.verified, ...history,
       ...(balance.internalOnly ? { internalOnly: true, registerOnPayment: balance.manualEntry } : {}) };
   }, { readOnly: true });
 });

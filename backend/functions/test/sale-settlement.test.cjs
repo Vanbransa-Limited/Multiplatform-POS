@@ -420,7 +420,8 @@ test('lookup shows provider amount less legacy use, and settlement rechecks chan
   const restore = harness(docs);
   try {
     assert.deepEqual(await lookupMpesaReceipt.run({ auth, data: { reference: 'ukl6537we3', branchId: 'b1' } }), {
-      reference: 'UKL6537WE3', receivedMinor: 170000, allocatedMinor: 50000, availableMinor: 120000, verified: true });
+      reference: 'UKL6537WE3', status: 'available', receivedMinor: 170000, allocatedMinor: 50000, availableMinor: 120000, verified: true,
+      allocations: [{ bill: 'another bill', amountMinor: 50000 }], moreAllocations: 0 });
     docs.get('payments/legacy').amountMinor = 160000;
     await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: 'stale', method: 'mpesa', reference: 'UKL6537WE3', amountMinor: 50000 } }), /balance or bill amount changed/);
     assert.equal(docs.get(`payments/${SALE_ID}_payment_01`).settledAt, undefined);
@@ -453,10 +454,11 @@ test('temporary internal entry previews a new receipt without spending or regist
   const { lookupMpesaReceipt } = require('../lib/modules/sales/receipt-balance');
   const docs = base(); enableInternalReceipts(docs); const restore = harness(docs);
   try {
-    await assert.rejects(lookupMpesaReceipt.run({ auth, data: { reference: 'UKL0B2RHOX', branchId: 'b1' } }), /Enter the amount on the M-Pesa receipt/);
+    // Without an amount the preview reports a new receipt, so the till asks for the amount on the message.
+    assert.deepEqual(await lookupMpesaReceipt.run({ auth, data: { reference: 'UKL0B2RHOX', branchId: 'b1' } }), { reference: 'UKL0B2RHOX', status: 'new' });
     const result = await lookupMpesaReceipt.run({ auth, data: { reference: 'UKL0B2RHOX', branchId: 'b1', receiptAmountMinor: 95000 } });
-    assert.deepEqual(result, { reference: 'UKL0B2RHOX', receivedMinor: 95000, allocatedMinor: 0, availableMinor: 95000,
-      verified: false, internalOnly: true, registerOnPayment: true });
+    assert.deepEqual(result, { reference: 'UKL0B2RHOX', status: 'new', receivedMinor: 95000, allocatedMinor: 0, availableMinor: 95000,
+      verified: false, allocations: [], moreAllocations: 0, internalOnly: true, registerOnPayment: true });
     assert.equal([...docs.keys()].filter(path => path.startsWith('payment_receipt_claims/')).length, 0);
     assert.equal(docs.get(`payments/${SALE_ID}_payment_01`).settledAt, undefined);
   } finally { restore(); }
@@ -715,6 +717,101 @@ test('a partly used receipt still pays what it has left, exactly as before', asy
     assert.equal(result.outstandingMinor, 20000);
     assert.equal(result.availableMinor, 0);
     assert.equal(docs.get(`payment_receipt_claims/${deterministicId('mpesa-receipt', 't1:PARTCODE01')}`).allocatedMinor, 40000);
+  } finally { restore(); }
+});
+
+// Reusable receipt balances (5 Dec 2026). A staff-recorded receipt is read back by
+// its code: the cashier never retypes its total. Invented codes and bills only.
+function recordedReceipt(docs, code, { totalMinor, paid = [] }) {
+  for (const [saleId, amountMinor] of paid) {
+    docs.set(`payments/paid-${code}-${saleId}`, { tenantId: 't1', branchId: 'b1', saleId, method: 'mpesa', reference: code,
+      amountMinor, status: 'completed', source: 'sale_settlement' });
+  }
+  docs.set(`payment_receipt_claims/${deterministicId('mpesa-receipt', `t1:${code}`)}`, { tenantId: 't1', branchId: 'b1',
+    reference: code, amountSource: 'staff_recorded_receipt', allocationId: `receipt:t1:${code}`, limitMinor: totalMinor,
+    allocatedMinor: paid.reduce((sum, [, amount]) => sum + amount, 0), targets: paid.map(([saleId]) => `sale:${saleId}`), verified: false });
+}
+const billOf = (docs, uuid, amountMinor, invoiceNumber) => {
+  const id = deterministicId('sale', `t1:${uuid}`);
+  docs.set(`sales/${id}`, { tenantId: 't1', branchId: 'b1', invoiceNumber, totalMinor: amountMinor });
+  docs.set(`payments/${id}_payment_01`, { tenantId: 't1', saleId: id, method: 'credit', amountMinor });
+  return id;
+};
+const owedOn = (docs, id) => [...docs.values()].filter(row => row.saleId === id && row.method === 'credit' && !row.settledAt)
+  .reduce((sum, row) => sum + row.amountMinor, 0);
+
+test('a KES 26,579 receipt pays 20,579 then 6,000 by code alone, and a third bill is refused cleanly', async () => {
+  const { lookupMpesaReceipt } = require('../lib/modules/sales/receipt-balance');
+  const docs = base(), first = billOf(docs, 'inv-a', 2057900, 'INV-A-004223'), second = billOf(docs, 'inv-b', 600000, 'INV-B-004226');
+  billOf(docs, 'inv-c', 100, 'INV-C');
+  recordedReceipt(docs, 'TESTB00002', { totalMinor: 2657900, paid: [[first, 2057900]] });
+  for (const row of [...docs.entries()].filter(([path]) => path === `payments/${first}_payment_01`)) row[1].settledAt = 'earlier';
+  const restore = harness(docs);
+  try {
+    assert.deepEqual(await lookupMpesaReceipt.run({ auth, data: { reference: ' testb00002 ', branchId: 'b1' } }), {
+      reference: 'TESTB00002', status: 'available', receivedMinor: 2657900, allocatedMinor: 2057900, availableMinor: 600000,
+      verified: false, allocations: [{ bill: 'INV-A-004223', amountMinor: 2057900 }], moreAllocations: 0, internalOnly: true, registerOnPayment: false });
+    // No receipt amount sent: the stored total is used, never one typed now.
+    const paid = await settleSale.run({ auth, data: { saleUuid: 'inv-b', requestId: 'reuse-b', method: 'mpesa', reference: 'TESTB00002' } });
+    assert.deepEqual([paid.settledMinor, paid.outstandingMinor, paid.availableMinor, paid.receivedMinor, paid.verified], [600000, 0, 0, 2657900, false]);
+    assert.equal(owedOn(docs, second), 0);
+    const claim = docs.get(`payment_receipt_claims/${deterministicId('mpesa-receipt', 't1:TESTB00002')}`);
+    assert.deepEqual([claim.limitMinor, claim.allocatedMinor, claim.amountSource, claim.verified], [2657900, 2657900, 'staff_recorded_receipt', false]);
+    assert.deepEqual(claim.targets, [`sale:${first}`, `sale:${second}`]);
+    const audit = [...docs.values()].find(row => row.action === 'sale.settled' && row.entityId === second);
+    assert.equal(audit.branchId, 'b1');
+    assert.deepEqual([audit.metadata.reference, audit.metadata.settledMinor, audit.metadata.receivedMinor, audit.metadata.receiptAvailableAfterMinor,
+      audit.metadata.requestId, audit.actorStaffId], ['TESTB00002', 600000, 2657900, 0, 'reuse-b', 's1']);
+    // A retry replays the first payment instead of spending again.
+    assert.equal((await settleSale.run({ auth, data: { saleUuid: 'inv-b', requestId: 'reuse-b', method: 'mpesa', reference: 'TESTB00002' } })).paymentId, paid.paymentId);
+    const exhausted = await lookupMpesaReceipt.run({ auth, data: { reference: 'TESTB00002', branchId: 'b1' } });
+    assert.equal(exhausted.status, 'exhausted');
+    assert.equal(exhausted.availableMinor, 0);
+    assert.deepEqual(exhausted.allocations, [{ bill: 'INV-A-004223', amountMinor: 2057900 }, { bill: 'INV-B-004226', amountMinor: 600000 }]);
+    const before = JSON.stringify([...docs]);
+    await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'inv-c', requestId: 'third', method: 'mpesa', reference: 'TESTB00002' } }),
+      /no unallocated money left: recorded KES 26579\.00, already used KES 26579\.00 on INV-A-004223, INV-B-004226, remaining KES 0\.00/);
+    assert.equal(JSON.stringify([...docs]), before, 'a refused third use writes nothing');
+  } finally { restore(); }
+});
+
+test('a reused receipt takes the smaller of bill and balance: 6,000 on 10,000 leaves 4,000 owed; 4,000 leaves 2,000 on the receipt', async () => {
+  const docs = base(), big = billOf(docs, 'big', 1000000, 'INV-BIG'), small = billOf(docs, 'small', 400000, 'INV-SMALL');
+  const spent = billOf(docs, 'spent', 2057900, 'INV-SPENT');
+  recordedReceipt(docs, 'TESTP00001', { totalMinor: 2657900, paid: [[spent, 2057900]] });
+  recordedReceipt(docs, 'TESTP00002', { totalMinor: 2657900, paid: [[spent, 2057900]] });
+  const restore = harness(docs);
+  try {
+    const partial = await settleSale.run({ auth, data: { saleUuid: 'big', requestId: 'big', method: 'mpesa', reference: 'TESTP00001' } });
+    assert.deepEqual([partial.settledMinor, partial.outstandingMinor, partial.availableMinor], [600000, 400000, 0]);
+    assert.equal(owedOn(docs, big), 400000);
+    const change = await settleSale.run({ auth, data: { saleUuid: 'small', requestId: 'small', method: 'mpesa', reference: 'TESTP00002' } });
+    assert.deepEqual([change.settledMinor, change.outstandingMinor, change.availableMinor], [400000, 0, 200000]);
+    assert.equal(docs.get(`payment_receipt_claims/${deterministicId('mpesa-receipt', 't1:TESTP00002')}`).allocatedMinor, 2457900);
+  } finally { restore(); }
+});
+
+test('a reused receipt refuses invalid amounts, a changed total and another branch, writing nothing', async () => {
+  const docs = base(), spent = billOf(docs, 'spent', 2057900, 'INV-SPENT');
+  billOf(docs, 'next', 1000000, 'INV-NEXT');
+  recordedReceipt(docs, 'TESTV00001', { totalMinor: 2657900, paid: [[spent, 2057900]] });
+  const restore = harness(docs);
+  try {
+    const before = JSON.stringify([...docs]);
+    let attempts = 0;
+    const attempt = extra => settleSale.run({ auth, data: { saleUuid: 'next', requestId: `v-${attempts++}`, method: 'mpesa', reference: 'TESTV00001', ...extra } });
+    for (const amountMinor of [0, -100, 600001, 1000000, 2657900, 1.5, '600000', Number.NaN]) {
+      await assert.rejects(attempt({ amountMinor }), /balance or bill amount changed/, `amountMinor ${amountMinor}`);
+    }
+    // The cashier cannot raise or lower the recorded total by typing another one.
+    for (const receiptAmountMinor of [600000, 3000000]) {
+      await assert.rejects(attempt({ receiptAmountMinor }), /recorded total of KES 26579\.00/);
+    }
+    const { lookupMpesaReceipt } = require('../lib/modules/sales/receipt-balance');
+    await assert.rejects(lookupMpesaReceipt.run({ auth, data: { reference: 'TESTV00001', branchId: 'b2' } }), /another branch/);
+    await assert.rejects(lookupMpesaReceipt.run({ auth: { token: { ...auth.token, staff_role: 'customer' } }, data: { reference: 'TESTV00001', branchId: 'b1' } }), /Sign in/);
+    assert.equal(JSON.stringify([...docs]), before);
+    assert.equal((await attempt({ amountMinor: 600000 })).settledMinor, 600000);
   } finally { restore(); }
 });
 

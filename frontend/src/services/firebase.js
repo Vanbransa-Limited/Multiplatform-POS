@@ -10,6 +10,7 @@ import { CACHE_TENANT_ID, selectCacheTenant, deviceForTenant, walkInForTenant } 
 
 import { roleLabel } from './roles.js';
 import { staffCredential } from './staff-credential.js';
+import { withoutStatusSuffix } from './callable-error.js';
 
 const cfg = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -210,6 +211,8 @@ export async function callFunction(name, payload, options = {}) {
   const fb = await getFirebase();
   if (!fb) throw new Error('Firebase is not configured on this till.');
   const call = fb.functions.httpsCallable(fb.fnInstance, name, { timeout: options.timeout ?? (name === 'importStaff' ? 360000 : 70000) });
-  const { data } = await call(payload);
-  return data;
+  try {
+    const { data } = await call(payload);
+    return data;
+  } catch (error) { throw withoutStatusSuffix(error); }
 }

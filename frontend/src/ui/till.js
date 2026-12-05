@@ -26,10 +26,10 @@ import { escapeHtml, renderReceiptHtml } from '../services/print-receipt';
 import { etrFor, generateEtr } from '../services/etr';
 import { activeTenantId, compareNames, pullCatalogue, pullSales } from '../services/catalogue';
 import { pullCustomers, saveCustomer } from '../services/customers';
-import { saleAsOrder, voidSale, settleSale, claimSalePayment, roundKitchenTicket } from '../services/customer-orders';
+import { saleAsOrder, voidSale, settleSale, claimSalePayment, roundKitchenTicket, lookupMpesaReceipt } from '../services/customer-orders';
+import { createReceiptCheck, kes } from '../services/mpesa-receipt-check';
 import { recordReceiptSettlement } from '../services/receipt-settlement';
 import { FIRST_CHECK_MS, acknowledgePrompt, recoverableResponse, recoveryScope, rememberPrompt, removeRecovery, stkSettlementRequestId, updateRecovery } from '../services/stk-recovery';
-import { manualReceipt } from '../services/manual-receipt';
 import { pullStock } from '../services/stock';
 import { unpaidTwin } from '../services/rering-guard';
 import { closingUpdate, newTab, OPEN, openTabAt, roundTotals, tabCustomerId, tabKey, tableChoices } from '../services/tabs';
@@ -491,8 +491,11 @@ export class TillView {
               <div class="checkout-inputs hidden" id="payment-inputs-mpesa-code">
                 <label for="pay-mpesa-code" style="font-size:13px;color:var(--text-secondary)">M-Pesa Confirmation Code</label>
                 <input type="text" id="pay-mpesa-code" class="receipt-code-input" maxlength="10" placeholder="e.g. QGH4T21XZ9" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false">
-                <label for="pay-mpesa-amount">Amount on receipt (KES)</label>
-                <input type="text" id="pay-mpesa-amount" inputmode="decimal" autocomplete="off" placeholder="Enter receipt amount">
+                <div id="pay-mpesa-amount-wrap" style="display:flex;flex-direction:column;gap:12px;">
+                  <label for="pay-mpesa-amount">Amount on receipt (KES)</label>
+                  <input type="text" id="pay-mpesa-amount" inputmode="decimal" autocomplete="off" placeholder="Enter receipt amount">
+                </div>
+                <div id="pay-mpesa-receipt-panel" class="receipt-panel hidden" role="status" aria-live="polite"></div>
                 <p style="font-size:13px;color:var(--text-secondary);margin-top:8px;line-height:1.5;">
                   Enter the code and amount from the payment message.
                 </p>
@@ -837,6 +840,22 @@ export class TillView {
       void this.finalizeInvoice().catch((error) => {
         showNotification(error.message || 'The order could not be registered. Please retry.', 'error');
       });
+    });
+
+    // The same receipt check as Orders: a known code pays from what it has left.
+    this.receiptCheck = createReceiptCheck({
+      lookup: lookupMpesaReceipt,
+      branchId: () => state.currentBranch?.id,
+      dueMinor: () => toMinor(this.totals?.total),
+      invoice: () => (this.activeTable ? `Table ${this.activeTable}` : this.pendingSale?.saleRecord?.invoice_no || ''),
+      active: () => this.selectedPaymentMethod === 'MPESA_CODE',
+      codeInput: document.getElementById('pay-mpesa-code'),
+      amountWrap: document.getElementById('pay-mpesa-amount-wrap'),
+      amountInput: document.getElementById('pay-mpesa-amount'),
+      panel: document.getElementById('pay-mpesa-receipt-panel'),
+      onChange: () => {
+        if (this.selectedPaymentMethod === 'MPESA_CODE') document.getElementById('pay-confirm-btn').disabled = !this.receiptCheck.canSubmit();
+      },
     });
 
     document.getElementById('receipt-close-btn').addEventListener('click', () => {
@@ -2043,7 +2062,8 @@ export class TillView {
     // Hide/show cash payment option based on owner setting
     const cashCard = document.querySelector('[data-method="CASH"]');
     if (cashCard) cashCard.style.display = cashEnabled ? '' : 'none';
-    document.getElementById('pay-mpesa-code').value = '';
+    // Clears the code, the amount and any receipt shown for the previous bill.
+    this.receiptCheck.reset();
 
     // Require a deliberate tender choice before revealing its fields.
     this.selectPaymentMethod(null);
@@ -2064,6 +2084,8 @@ export class TillView {
     if (method !== this.selectedPaymentMethod) this.invalidateMpesaAttempt();
     this.selectedPaymentMethod = method;
     document.getElementById('pay-mpesa-amount').value = '';
+    // Hides the receipt panel when another tender is chosen.
+    this.receiptCheck.render();
     this.container.querySelectorAll('#payment-modal .payment-method-card').forEach(card => {
       const selected = card.dataset.method === method;
       card.classList.toggle('selected', selected);
@@ -2106,6 +2128,8 @@ export class TillView {
     } else if (method === 'MPESA_CODE') {
       document.getElementById('payment-inputs-mpesa-code').classList.remove('hidden');
       document.getElementById('pay-confirm-btn').disabled = false;
+      // A code already typed is checked again for this bill.
+      void this.receiptCheck.refresh();
     } else if (method === 'CREDIT') {
       document.getElementById('payment-inputs-credit').classList.remove('hidden');
       this.applyCreditLimit();
@@ -3559,65 +3583,76 @@ export class TillView {
   }
 
   async settlePendingByCode() {
-    let receipt;
-    try { receipt = manualReceipt(document.getElementById('pay-mpesa-code').value, document.getElementById('pay-mpesa-amount').value); }
-    catch (error) { showNotification(error.message, 'error'); return false; }
     if (!firebaseConfigured) { showNotification('Reconnect before recording M-Pesa payment.', 'error'); return false; }
+    // A known receipt pays by code alone; only a new one sends the amount on its message.
+    // A used-up or refused code stops here, before the bill is reserved.
+    let receipt;
+    try { receipt = await this.receiptCheck.submission(); }
+    catch (error) { showNotification(error.message, 'error'); return false; }
     const { reference, receiptAmountMinor } = receipt;
-    const ids = await this.roundsBeingSettled();
-    const rounds = [];
-    for (const id of ids) rounds.push(await state.syncManager.publishSale(id));
-    this.settlementRequestId ||= crypto.randomUUID();
-    const owedMinor = async round => (await db.payments.where('sale_id').equals(round.id).toArray())
-      .filter(p => isReceivable(p.method) && !p.settled_at).reduce((sum, p) => sum + toMinor(p.amount), 0);
-    // The server refuses the reservation unless it owes exactly what this till is collecting.
-    let expectedMinor = 0;
-    for (const round of rounds) expectedMinor += await owedMinor(round);
-    const claim = await claimSalePayment({ saleUuids: rounds.map(round => round.sale_uuid),
-      checkoutId: this.settlementRequestId, deviceId: DEVICE_ID, method: 'mpesa', expectedMinor });
-    this.receiptCheckoutRoundIds ||= ids;
-    this.receiptCheckoutTotalMinor ||= claim.dueMinor;
-    let availableMinor = Infinity, appliedMinor = 0, last;
-    for (const round of rounds) {
-      if (availableMinor <= 0) break;
-      if (!(await owedMinor(round))) continue;
-      last = await settleSale({ saleUuid: round.sale_uuid, checkoutId: this.settlementRequestId,
-        requestId: `${this.settlementRequestId}-${reference}-${round.sale_uuid}`, method: 'mpesa', reference,
-        receiptAmountMinor });
-      await recordReceiptSettlement(round, last);
-      appliedMinor += last.settledMinor;
-      availableMinor = last.availableMinor;
-    }
-    const remainingMinor = claim.dueMinor - appliedMinor;
-    this.releaseHeldLease();
-    if (remainingMinor > 0) {
-      this.totals.total = remainingMinor / 100;
-      document.getElementById('checkout-due-amount').innerText = `KES ${(remainingMinor / 100).toFixed(2)}`;
-      document.getElementById('pay-mpesa-code').value = '';
-      document.getElementById('pay-mpesa-amount').value = '';
-      showNotification(`Applied KES ${(appliedMinor / 100).toFixed(2)}. KES ${(remainingMinor / 100).toFixed(2)} still due. Enter the next code.`, 'info');
-      return false;
-    }
-    const printed = this.pendingSale?.saleRecord || await db.sales.get(ids[ids.length - 1]);
-    const allRoundIds = this.receiptCheckoutRoundIds;
-    // Use the whole paid bill on the printed receipt after several codes.
-    this.totals.total = this.receiptCheckoutTotalMinor / 100;
-    if (this.selectedCustomer?.id && this.selectedCustomer.id !== WALK_IN_CUSTOMER_ID) {
-      const customer = await db.customers.get(this.selectedCustomer.id);
-      if (customer) {
-        const loyalty = Math.max(0, (customer.loyalty_points || 0) + Math.floor(this.totals.total / 100) - (this.redeemedPoints || 0));
-        await db.customers.update(customer.id, { loyalty_points: loyalty });
-        this.selectedCustomer.loyalty_points = loyalty;
+    try {
+      const ids = await this.roundsBeingSettled();
+      const rounds = [];
+      for (const id of ids) rounds.push(await state.syncManager.publishSale(id));
+      this.settlementRequestId ||= crypto.randomUUID();
+      const owedMinor = async round => (await db.payments.where('sale_id').equals(round.id).toArray())
+        .filter(p => isReceivable(p.method) && !p.settled_at).reduce((sum, p) => sum + toMinor(p.amount), 0);
+      // The server refuses the reservation unless it owes exactly what this till is collecting.
+      let expectedMinor = 0;
+      for (const round of rounds) expectedMinor += await owedMinor(round);
+      const claim = await claimSalePayment({ saleUuids: rounds.map(round => round.sale_uuid),
+        checkoutId: this.settlementRequestId, deviceId: DEVICE_ID, method: 'mpesa', expectedMinor });
+      this.receiptCheckoutRoundIds ||= ids;
+      this.receiptCheckoutTotalMinor ||= claim.dueMinor;
+      let availableMinor = Infinity, appliedMinor = 0, last;
+      for (const round of rounds) {
+        if (availableMinor <= 0) break;
+        if (!(await owedMinor(round))) continue;
+        last = await settleSale({ saleUuid: round.sale_uuid, checkoutId: this.settlementRequestId,
+          requestId: `${this.settlementRequestId}-${reference}-${round.sale_uuid}`, method: 'mpesa', reference,
+          // A known receipt sends no amount: the server uses the total it already holds.
+          ...(receiptAmountMinor !== undefined ? { receiptAmountMinor } : {}) });
+        await recordReceiptSettlement(round, last);
+        appliedMinor += last.settledMinor;
+        availableMinor = last.availableMinor;
       }
+      const remainingMinor = claim.dueMinor - appliedMinor;
+      // What the server says the receipt still holds, for the next bill it may pay.
+      const receiptLeft = Number.isFinite(availableMinor) && availableMinor > 0 ? ` ${kes(availableMinor)} stays on ${reference} for another bill.` : '';
+      this.releaseHeldLease();
+      this.receiptCheck.reset();
+      if (remainingMinor > 0) {
+        this.totals.total = remainingMinor / 100;
+        document.getElementById('checkout-due-amount').innerText = `KES ${(remainingMinor / 100).toFixed(2)}`;
+        showNotification(`Applied KES ${(appliedMinor / 100).toFixed(2)}. KES ${(remainingMinor / 100).toFixed(2)} still due. Enter the next code.`, 'info');
+        return false;
+      }
+      if (receiptLeft) showNotification(receiptLeft.trim(), 'info');
+      const printed = this.pendingSale?.saleRecord || await db.sales.get(ids[ids.length - 1]);
+      const allRoundIds = this.receiptCheckoutRoundIds;
+      // Use the whole paid bill on the printed receipt after several codes.
+      this.totals.total = this.receiptCheckoutTotalMinor / 100;
+      if (this.selectedCustomer?.id && this.selectedCustomer.id !== WALK_IN_CUSTOMER_ID) {
+        const customer = await db.customers.get(this.selectedCustomer.id);
+        if (customer) {
+          const loyalty = Math.max(0, (customer.loyalty_points || 0) + Math.floor(this.totals.total / 100) - (this.redeemedPoints || 0));
+          await db.customers.update(customer.id, { loyalty_points: loyalty });
+          this.selectedCustomer.loyalty_points = loyalty;
+        }
+      }
+      const freed = await freeSettledTab(this.activeTabId);
+      this.pendingSale = null;
+      if (freed) this.clearActiveTab();
+      this.completeRegisteredOrder({ saleRecord: { ...printed, status: 'COMPLETED' },
+        paymentRecord: { method: 'MPESA', reference, amount: last.settledMinor / 100 }, settledRoundIds: allRoundIds });
+      this.receiptCheckoutRoundIds = null;
+      this.receiptCheckoutTotalMinor = null;
+      return true;
+    } catch (error) {
+      // Another till may have spent the receipt meanwhile: show what it holds now.
+      void this.receiptCheck.refresh();
+      throw error;
     }
-    const freed = await freeSettledTab(this.activeTabId);
-    this.pendingSale = null;
-    if (freed) this.clearActiveTab();
-    this.completeRegisteredOrder({ saleRecord: { ...printed, status: 'COMPLETED' },
-      paymentRecord: { method: 'MPESA', reference, amount: last.settledMinor / 100 }, settledRoundIds: allRoundIds });
-    this.receiptCheckoutRoundIds = null;
-    this.receiptCheckoutTotalMinor = null;
-    return true;
   }
 
   async settlePendingOrder() {

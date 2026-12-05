@@ -107,7 +107,8 @@ async function main() {
   await db.doc('payments/receipt-foreign-ledger').set({ tenantId: 'receipt-other-business', method: 'mpesa', reference: 'FOREIGN001', amountMinor: 44400, status: 'completed' });
   await assert.rejects(preview('FOREIGN001', 44400), /another business/);
   await assert.rejects(lookupMpesaReceipt.run({ auth: auth('reader'), data: { branchId: 'receipt-foreign-branch', reference: 'REPLAY0001' } }), /branch is unavailable/);
-  await assert.rejects(lookupMpesaReceipt.run({ auth: auth('reader'), data: { branchId: 'receipt-future-branch', reference: 'UNSEEN0001' } }), /Enter the amount/);
+  // A new code previews as new (the till then asks for its amount); nothing is recorded.
+  assert.deepEqual(await lookupMpesaReceipt.run({ auth: auth('reader'), data: { branchId: 'receipt-future-branch', reference: 'UNSEEN0001' } }), { reference: 'UNSEEN0001', status: 'new' });
   assert.equal((await preview('REPLAY0001')).availableMinor, 0);
   console.log('PASS: shared standard covers future own branches without exposing another business payment or branch');
 
@@ -174,7 +175,7 @@ async function main() {
   const historyLookup = reference => lookupMpesaReceipt.run({ auth: historyAuth, data: { branchId: historyBranch, reference } });
   assert.equal((await historyLookup('HISTORY001')).availableMinor, 0);
   assert.equal((await historyLookup('HISTORY002')).availableMinor, 25000);
-  await assert.rejects(historyLookup('UKLC82RLYH'), /Enter the amount/);
+  assert.deepEqual(await historyLookup('UKLC82RLYH'), { reference: 'UKLC82RLYH', status: 'new' });
   const importedClaim = (await db.doc(`payment_receipt_claims/${deterministicId('mpesa-receipt', `${historyTenant}:HISTORY001`)}`).get()).data();
   assert.equal(importedClaim.paidAt.toMillis(), 1234000); assert.equal(importedClaim.verified, false);
   console.log('PASS: audited historical import and concurrent replay preserve sources, existing balances and unpaid bills; unknown code remains rejected');

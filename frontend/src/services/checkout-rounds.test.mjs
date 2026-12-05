@@ -30,3 +30,27 @@ test('a pending bill missing positive receivables recovers debt, never a payment
   assert.equal(missingReceivable({...sale,status:'COMPLETED'},[]),null);
   assert.equal(missingReceivable({...sale,synced_at:'server'},[]),null);
 });
+
+test('a round stamped with a till-made shift is relayed under the signed-in session', async () => {
+  const { uploadIdentity } = await import('./checkout-rounds.js');
+  const session = { staffId: 'staff-kester', shiftId: 'shift-41ab' };
+  const now = Date.parse('2026-12-02T10:00:00Z'), sold_at = '2026-11-30T17:10:00Z';
+  // Rung while a bundle without server config ran the till in local mode (30 Nov 2026).
+  assert.deepEqual(
+    uploadIdentity({ shift_id: 'shift-local-user-owner-branch-nai-01', created_by: 'user-owner', sold_at }, session, now),
+    { staffId: 'staff-kester', shiftId: 'shift-41ab', relayed: true },
+  );
+  // A server shift keeps who really rang it.
+  assert.deepEqual(
+    uploadIdentity({ shift_id: 'shift-41ab', created_by: 'staff-ann', sold_at }, session, now),
+    { staffId: 'staff-ann', shiftId: 'shift-41ab', relayed: false },
+  );
+  // No server shift in this session yet: leave it queued, never send the fake one.
+  assert.equal(uploadIdentity({ shift_id: 'shift-local-x', created_by: 'user-owner', sold_at }, { staffId: 'staff-kester', shiftId: null }, now), null);
+  assert.equal(uploadIdentity({ shift_id: 'shift-local-x', sold_at }, { staffId: 'staff-k', shiftId: 'shift-local-y' }, now), null);
+  // An old stuck record is not unearthed: it keeps its own identity, as before.
+  assert.deepEqual(
+    uploadIdentity({ shift_id: 'shift-local-user-owner-branch-nai-01', created_by: 'user-owner', sold_at: '2026-09-05T10:27:31Z' }, session, now),
+    { staffId: 'user-owner', shiftId: 'shift-local-user-owner-branch-nai-01', relayed: false },
+  );
+});

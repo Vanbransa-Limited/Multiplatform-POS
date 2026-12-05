@@ -38,3 +38,24 @@ export function missingReceivable(sale, payments) {
   return { id: `recovered-credit-${sale.id}`, sale_id: sale.id, method: 'PROFORMA', amount: due / 100,
     reference: '', provider_txn_id: '', verified: 0, received_at: sale.sold_at || new Date().toISOString() };
 }
+
+const tillMadeShift = (id) => !id || String(id).startsWith('shift-local-');
+
+/**
+ * Who a round goes up as. A shift id the till made itself (`shift-local-*`, from
+ * local mode or a sale rung before openShift answered) exists nowhere on the
+ * server, so createSale refuses it for ever and the round lives on one device
+ * only (ORD-HIND-628453, 30 Nov 2026). Such a round is relayed by whoever is
+ * signed in, on their server shift. Null while there is no server shift yet.
+ */
+// Older rounds are left exactly as they were: only recent ones are relayed.
+const RELAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function uploadIdentity(sale, session, now = Date.now()) {
+  const recent = now - Date.parse(sale.sold_at || 0) <= RELAY_WINDOW_MS;
+  if (!tillMadeShift(sale.shift_id) || !recent) {
+    return { staffId: sale.created_by || sale.staff_id || null, shiftId: sale.shift_id, relayed: false };
+  }
+  if (!session?.staffId || tillMadeShift(session.shiftId)) return null;
+  return { staffId: session.staffId, shiftId: session.shiftId, relayed: true };
+}

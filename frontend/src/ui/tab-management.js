@@ -50,6 +50,10 @@ export class TabManagementView {
       const button = event.target.closest('[data-release-tab]');
       if (button) void this.releaseTab(this.tabs.find(tab => tab.serverTabId === button.dataset.releaseTab));
     });
+    this.container.querySelector('#tabs-released').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-undo-release]');
+      if (button) void this.undoRelease(button.dataset.undoRelease, button.dataset.table, button.dataset.ref);
+    });
 
     this.onTablesUpdated = () => void this.refreshTabs().catch(() => {});
     window.addEventListener('pos:tables-updated', this.onTablesUpdated);
@@ -112,6 +116,9 @@ export class TabManagementView {
     const target = releaseTarget(tab, { online: navigator.onLine !== false });
     if (target.blocked) { showNotification(target.blocked, 'warning'); return; }
     const kes = `KES ${(target.dueMinor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
+    // One tap with no question released table M with its customer still seated (5 Dec 2026).
+    if (!window.confirm(`Release Table ${target.tableNumber} for the NEXT customer?\n\n${kes} stays owed and is paid later from Orders. `
+      + 'Only release once this customer has left: anything they order after this goes on a separate bill.')) return;
     this.releasing = true;
     // showNotification renders HTML; table names are typed by staff.
     const table = escapeHtml(target.tableNumber);
@@ -129,6 +136,27 @@ export class TabManagementView {
       await this.renderReleased();
     } catch (failure) {
       showNotification(`Table ${table} was not released: ${escapeHtml(failure?.message || failure)}`, 'error');
+    } finally {
+      this.releasing = false;
+    }
+  }
+
+  /** Puts a released bill back on its table when the same customer is still there, merging any newer round into it. */
+  async undoRelease(tabId, tableNumber, ref) {
+    if (!tabId || this.releasing) return;
+    if (!window.confirm(`Undo the release of Table ${tableNumber}?\n\n${ref} goes back on the table, and any unpaid round rung there since `
+      + 'joins it, so it is paid as one bill. Only do this if it is still the same customer.')) return;
+    this.releasing = true;
+    const table = escapeHtml(tableNumber);
+    try {
+      const result = await callFunction('undoTableRelease', { tenantId: await activeTenantId(), branchId: state.currentBranch?.id, tabId });
+      const kes = `KES ${((result?.owedMinor || 0) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
+      showNotification(`Table ${table} is one bill again: ${escapeHtml(result?.orderReference || ref)}, ${kes} owed.`, 'success');
+      await pullSales(undefined, undefined, { tableNumber, branchId: state.currentBranch?.id }).catch(() => null);
+      await this.refreshTabs();
+      await this.renderReleased();
+    } catch (failure) {
+      showNotification(`Table ${table} release was not undone: ${escapeHtml(failure?.message || failure)}`, 'error');
     } finally {
       this.releasing = false;
     }
@@ -153,7 +181,9 @@ export class TabManagementView {
           · <span class="co-unpaid">${money(bill.dueMinor)} due</span> · Released · Unpaid<br>
           Released ${escapeHtml(when(bill.releasedAt))} by <b>${escapeHtml(this.names.get(bill.releasedBy) || bill.releasedBy || 'unknown')}</b>: ${escapeHtml(bill.reason)}
           · <a href="/orders?order=${escapeHtml(encodeURIComponent(bill.ref))}&invoice=1">Invoice</a>
-          · <a href="/orders?order=${escapeHtml(encodeURIComponent(bill.ref))}">Pay now</a></p>`).join('') : '')
+          · <a href="/orders?order=${escapeHtml(encodeURIComponent(bill.ref))}">Pay now</a>
+          · <button type="button" class="co-print" data-undo-release="${escapeHtml(bill.tabId)}" data-table="${escapeHtml(bill.table)}"
+              data-ref="${escapeHtml(bill.ref)}" title="Same customer still at the table: put the bill back so it is paid once">Undo release</button></p>`).join('') : '')
       + (held.length ? `<h3 style="margin:8px 0;font-size:15px">Held for review (${held.length})</h3>`
       + held.map(round => `<p class="co-meta" style="margin:0 0 8px"><b>Table ${escapeHtml(round.table || '—')}</b> · ${escapeHtml(round.ref)}
           · ${money(round.totalMinor)} · on no bill${round.releasedTabRef ? ` (rung for released ${escapeHtml(round.releasedTabRef)})` : ''}<br>${escapeHtml(round.message)}</p>`).join('') : '');

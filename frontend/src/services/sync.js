@@ -6,7 +6,7 @@ import { isReceivable } from './takings';
 import { mapPaymentMethod, staffDiscountAsLineDiscounts, toMinor } from './tender';
 import { publishOpenOrders } from './open-orders';
 import { readWithDeadline } from './read-deadline.js';
-import { isNonBillableAdjustment, missingReceivable } from './checkout-rounds.js';
+import { isNonBillableAdjustment, missingReceivable, uploadIdentity } from './checkout-rounds.js';
 
 /**
  * A round the server refused because its tab was released (releaseTable).
@@ -149,15 +149,17 @@ export class SyncManager {
     // Every anonymous sale is booked to the walk-in, so a blank one is the walk-in.
     const customerId = sale.customer_id || WALK_IN_CUSTOMER_ID;
     if (!customerId) return incomplete('it has no customer');
-    if (!sale.shift_id) return incomplete('it has no shift');
     if (!sale.device_id) return incomplete('it has no device');
+    const identity = uploadIdentity(sale, { staffId: state.currentUser?.id, shiftId: state.cloudShiftId });
+    if (!identity) return incomplete('it was rung on a till-made shift; sign in online so it can be relayed');
+    const { shiftId } = identity;
 
     // Sales registered at Pay Now were written without a staff id, so every one
     // of them was refused by createSale and queued forever. New ones carry it;
     // these recover it from the shift that rang them, which is the same person
     // by definition - otherwise they would need re-keying by hand.
-    const staffId = sale.created_by || sale.staff_id
-      || (await db.shifts.get(sale.shift_id))?.user_id
+    const staffId = identity.staffId
+      || (await db.shifts.get(shiftId))?.user_id
       || null;
     if (!staffId) return incomplete('nobody is recorded as selling it');
 
@@ -169,7 +171,7 @@ export class SyncManager {
       tenantId: sale.tenant_id || TENANT_ID,
       branchId: sale.branch_id,
       deviceId: sale.device_id,
-      shiftId: sale.shift_id,
+      shiftId,
       staffId,
       customerId,
       idempotencyKey: sale.sale_uuid,
@@ -215,7 +217,7 @@ export class SyncManager {
         // A refused sale still counts as unsynced, but resending it every tick only buys the same refusal
         // The staff-claim refusal was fixed server-side (any colleague may relay), so those retry now.
         if (sale.sync_retry_after && Date.parse(sale.sync_retry_after) > Date.now()
-          && !/staff claim does not match/.test(sale.sync_error_msg || '')) continue;
+          && !/staff claim does not match|no matching open shift/.test(sale.sync_error_msg || '')) continue;
         if (await this.transmitSale(sale)) transmitted = true;
       }
 
@@ -347,7 +349,10 @@ export class SyncManager {
         fiscal_status: (result && result.sale && result.sale.fiscalStatus) || 'PENDING',
         server_sale_id: result && result.sale ? result.sale.id : null,
         server_invoice_no: result && result.sale ? result.sale.invoiceNumber : null,
-        sync_error_msg: null
+        sync_error_msg: null,
+        sync_retry_after: null,
+        // Relayed off a till-made shift: keep the local row naming who the server booked.
+        ...(payload.shiftId !== sale.shift_id ? { shift_id: payload.shiftId, created_by: payload.staffId, staff_id: payload.staffId } : {}),
       });
       return true;
     } catch (err) {

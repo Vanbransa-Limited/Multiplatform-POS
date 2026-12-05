@@ -231,3 +231,13 @@ test("a prompt that never reached Safaricom fails cleanly instead of locking the
     assert.equal(calls, 2);
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('a failure callback beside a still-processing query is a failure, not ambiguous', () => {
+  const { outcomesConflict } = require('../lib/modules/mpesa/index');
+  // INV-BH001-004142: callback 1037 (unreachable), query 4999 (processing).
+  assert.equal(outcomesConflict(1037, 4999), false);
+  assert.equal(outcomesConflict(1032, 4999), false);
+  assert.equal(outcomesConflict(1032, 1037), false);
+  // Safaricom said paid, the query says not: that one needs a person.
+  assert.equal(outcomesConflict(0, 1032), true);
+});

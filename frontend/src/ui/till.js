@@ -2695,12 +2695,23 @@ export class TillView {
       // Nobody is about to pay for it, so it carries no lease: it belongs to
       // the tab now and any till may settle or void it.
       await db.sales.update(registered.saleId, { held_until: null });
-      void Promise.resolve().then(() => state.syncManager.syncOutbox()).catch(() => {});
+      // Wait for the server, as Pay Now does. Confirming from the local write
+      // alone left refused rounds on this device only: another phone showed
+      // the same table at a different total (ORD-HIND-628453).
+      let saved = true;
+      if (firebaseConfigured) {
+        try { await state.syncManager.publishSale(registered.saleId); }
+        catch (error) {
+          saved = false;
+          showNotification(`Round NOT saved on the server, so other devices cannot see it: ${error.message}`, 'error');
+        }
+      }
 
       this.cart = [];
       this.redeemedPoints = 0;
       this.updateCartUI();
       await this.loadOpenTabs();
+      if (!saved) return true;
       const tab = (this.openTabs || []).find((entry) => tabKey(entry.table) === tabKey(this.activeTable));
       showNotification(
         `Added to Table ${this.activeTable}. KES ${((tab?.dueMinor || 0) / 100).toFixed(2)} now on this tab.`,
@@ -3266,8 +3277,11 @@ export class TillView {
     // Dexie, so a valid cloud shift was rejected after yesterday's local row
     // had been closed. Constrain the offline fallback to this person and
     // branch; another waiter's open row must never author this sale.
+    // Online, a till-made shift (shift-local-*) is never usable: createSale
+    // refuses it and the order would live on this device only.
     const ownBranchShifts = await db.shifts.where('user_id').equals(state.currentUser?.id)
-      .filter((shift) => shift.branch_id === state.currentBranch?.id)
+      .filter((shift) => shift.branch_id === state.currentBranch?.id
+        && !(firebaseConfigured && String(shift.id).startsWith('shift-local-')))
       .toArray();
     let openShift = ownBranchShifts.find((shift) => shift.status === 'OPEN') || null;
     const cloudRow = state.cloudShiftId

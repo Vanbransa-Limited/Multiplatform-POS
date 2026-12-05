@@ -92,16 +92,16 @@ test('walk-in, mixed and unknown owners, a new table, and a table changed mid-re
   assert.equal(view.selectedCustomer.id, WALK_IN, 'a late read never changes the customer for another table');
 });
 
-function addRound({ openTabs, selectedCustomer, activeTable = '4' }) {
+function addRound({ openTabs, selectedCustomer, activeTable = '4', publish = async () => {} }) {
   const body = till.slice(till.indexOf('  async addRoundToTab() {'), till.indexOf('\n  /**', till.indexOf('  async addRoundToTab() {')))
     .replace('async addRoundToTab() {', 'async function addRoundToTab() {');
   const registered = [], updates = [], notices = [];
   const customers = new Map([['nicole', nicole], ['brian', brian]]);
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const add = new Function('db', 'state', 'showNotification', 'tabKey', 'tabCustomerId', 'WALK_IN_CUSTOMER_ID', `return ${body}`)(
+  const add = new Function('db', 'state', 'showNotification', 'tabKey', 'tabCustomerId', 'WALK_IN_CUSTOMER_ID', 'firebaseConfigured', `return ${body}`)(
     { sales: { update: async (id, changes) => updates.push([id, changes]) }, customers: { get: async id => customers.get(id) } },
-    { syncManager: { syncOutbox: async () => {} } }, (text, level) => notices.push([level, text]), tabKey, tabCustomerId, WALK_IN);
+    { syncManager: { syncOutbox: async () => {}, publishSale: publish } }, (text, level) => notices.push([level, text]), tabKey, tabCustomerId, WALK_IN, true);
   const view = { activeTable, openTabs, cart: [{ product_id: 'meal', qty: 2 }], selectedCustomer, redeemedPoints: 0,
     buildPendingPaymentRecords() { return [{ method: 'CREDIT', amount: 520 }]; },
     async registerOrder(payments, options) { registered.push({ table: this.activeTable, customer: this.selectedCustomer.id, payments, options }); await gate; return { saleId: 'round-2' }; },
@@ -137,6 +137,21 @@ test('the till’s current customer cannot be put on another customer’s tab, a
     openTabs: [{ table: '4', customer_id: 'brian', rounds: [] }, { table: '5', customer_id: 'nicole', rounds: [] }] });
   await stale.run();
   assert.equal(stale.registered.length, 0);
+});
+
+test('a round is confirmed only once the server has it; a refusal is said out loud', async () => {
+  const published = [];
+  const ok = addRound({ openTabs: [], selectedCustomer: brian, publish: async (id) => published.push(id) });
+  ok.release();
+  await ok.run();
+  assert.deepEqual(published, ['round-2'], 'the round is uploaded before the waiter is told it is on the tab');
+  assert.equal(ok.notices.at(-1)[0], 'success');
+
+  const refused = addRound({ openTabs: [], selectedCustomer: brian,
+    publish: async () => { throw new Error('Staff member has no matching open shift on this device.'); } });
+  refused.release();
+  await refused.run();
+  assert.deepEqual(refused.notices, [['error', 'Round NOT saved on the server, so other devices cannot see it: Staff member has no matching open shift on this device.']]);
 });
 
 test('walk-in and mixed tabs, and a new table, keep the existing behaviour', async () => {

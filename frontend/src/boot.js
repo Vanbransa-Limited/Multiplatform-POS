@@ -11,7 +11,7 @@ import { db } from './db/schema';
 import { seedDatabase, getStockOnHand } from './db/index';
 import { SyncManager } from './services/sync';
 import { state, showNotification } from './context';
-import { firebaseConfigured } from './services/firebase';
+import { firebaseConfigured, servedLocally } from './services/firebase';
 import { selectCacheTenant, selectedCacheTenant, cacheName, tenantStorage, LEGACY_TENANT_ID } from './services/tenant-cache.js';
 
 // Product imagery is repaired on every boot because earlier builds seeded
@@ -192,6 +192,9 @@ async function runBoot(onSyncStatus) {
  * hitting "No open shift found".
  */
 async function ensureLocalShiftForUser(user) {
+  // Online, only openShift may name a shift. A till-made one is refused by
+  // createSale, so a sale rung on it stayed on that device (30 Nov 2026).
+  if (firebaseConfigured) return;
   if (!user?.id || !state.currentBranch?.id) return;
   const branchId = state.currentBranch.id;
   const existing = await db.shifts
@@ -218,6 +221,12 @@ async function ensureLocalShiftForUser(user) {
 
 export async function signInStaff(email, password) {
   const { firebaseConfigured, signIn } = await import('./services/firebase.js');
+  // The POS runs online. A bundle built without server settings used to sign
+  // everyone in as a seed "Owner" and sell from a stale cache, and those
+  // orders could never reach the server (30 Nov 2026). Refuse instead.
+  if (!firebaseConfigured && !servedLocally()) {
+    throw new Error('This version of the POS cannot reach the server. Reload the page; if it persists, contact support.');
+  }
   if (!firebaseConfigured) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPass = String(password || '').trim();
@@ -269,7 +278,7 @@ export async function resumeStaffSession() {
   try {
     const { firebaseConfigured, restoreSession } = await import('./services/firebase.js');
     if (!firebaseConfigured) {
-      if (typeof window === 'undefined') return null;
+      if (typeof window === 'undefined' || !servedLocally()) return null;
       const raw = localStorage.getItem('pos_local_staff_session');
       if (!raw) return null;
       const localUser = JSON.parse(raw);

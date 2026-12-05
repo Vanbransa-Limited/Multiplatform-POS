@@ -1,4 +1,4 @@
-import { Timestamp } from "firebase-admin/firestore";
+import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { FUNCTION_REGION } from "../../config/runtime";
@@ -96,6 +96,84 @@ export async function releaseTableTab(token: Record<string, unknown> | undefined
       outstandingMinor, releasedAt: now.toDate().toISOString(), replayed: false };
   });
 }
+
+type Round = { id: string; data: Record<string, unknown>; owedMinor: number };
+
+/**
+ * What undoing a release changes, or why it cannot. A table released while its
+ * customer was still seated split their bill: the next round opened a second tab,
+ * so paying took two prompts (table M, 5 Dec 2026). Undoing puts the release's
+ * rounds back on the table and files any newer unpaid rounds there under the
+ * released tab, so the table is one bill again. Staff confirm it is the same
+ * customer; a different customer account at the table is refused here.
+ */
+export function planUndoRelease(released: Round[], current: Round[], nowMs = Date.now()) {
+  const live = released.filter(round => String(round.data.status).toUpperCase() !== "VOIDED");
+  if (!live.length || !live.every(round => round.data.tableRelease)) return { error: "That bill is not released." };
+  if (!live.some(round => round.owedMinor > 0)) return { error: "That bill is already paid; there is nothing to put back." };
+  const owing = current.filter(round => round.owedMinor > 0);
+  if (new Set(owing.map(round => round.data.tabId)).size > 1) {
+    return { error: "This table has more than one unpaid bill now. Settle or consolidate them first." };
+  }
+  const customer = (round: Round) => String(round.data.customerId || "");
+  if (owing.some(round => customer(round) !== customer(live[0]))) {
+    return { error: "The table now holds another customer's bill. Undo is only for the same customer." };
+  }
+  if ([...live, ...owing].some(round => Number((round.data.checkoutExpiresAt as { toMillis?: () => number })?.toMillis?.() || 0) > nowMs)) {
+    return { error: "This table is being paid. Finish checkout first." };
+  }
+  const head = live[0].data;
+  return { tabId: String(head.tabId), orderReference: (head.orderReference || head.invoiceNumber || null) as string | null,
+    tableNumber: String(head.tableNumber || ""), restore: live.map(round => round.id), move: owing.map(round => round.id),
+    fromTabId: (owing[0]?.data.tabId as string | undefined) ?? null,
+    owedMinor: [...live, ...owing].reduce((sum, round) => sum + round.owedMinor, 0) };
+}
+
+export async function undoTableReleaseTab(token: Record<string, unknown> | undefined, data: unknown) {
+  const input = asRecord(data);
+  const tenantId = documentId(input.tenantId, "tenantId");
+  const branchId = documentId(input.branchId, "branchId");
+  const tabId = documentId(input.tabId, "tabId");
+  if (!token?.staff_id || token.tenant_id !== tenantId) {
+    throw new HttpsError("permission-denied", "Sign in as staff of this business to undo a release.");
+  }
+  const staffId = documentId(token.staff_id, "staff");
+  return db.runTransaction(async (tx) => {
+    const staff = (await tx.get(db.collection("staff").doc(staffId))).data();
+    if (staff?.tenantId !== tenantId || staff?.status !== "active" || !SELLING_ROLES.has(String(staff?.role))) {
+      throw new HttpsError("permission-denied", "Only active staff of this business can undo a release.");
+    }
+    const owed = async (doc: FirebaseFirestore.QueryDocumentSnapshot): Promise<Round> => {
+      const ledger = await tx.get(db.collection("payments").where("saleId", "==", doc.id));
+      return { id: doc.id, data: doc.data(), owedMinor: ledger.docs.reduce((sum, row) =>
+        sum + (owesCredit(row.data(), tenantId) ? Number(row.data().amountMinor) : 0), 0) };
+    };
+    const named = (await tx.get(db.collection("sales").where("tenantId", "==", tenantId).where("tabId", "==", tabId)))
+      .docs.filter(doc => doc.data().branchId === branchId);
+    const released = await Promise.all(named.map(owed));
+    const tableNumber = String(released[0]?.data.tableNumber || "");
+    if (!tableNumber) throw new HttpsError("not-found", "That released bill was not found at a table.");
+    const lock = await tx.get(tableSessionRef(tenantId, branchId, tableNumber));
+    const current = await Promise.all((await tableSales(tx, tenantId, branchId, tableNumber, lock.data()))
+      .filter(doc => doc.data().tabId && doc.data().tabId !== tabId && !isReleased(doc.data())
+        && String(doc.data().status).toUpperCase() !== "VOIDED").map(owed));
+    const plan = planUndoRelease(released, current);
+    if ("error" in plan) throw new HttpsError("failed-precondition", plan.error as string);
+    const now = Timestamp.now();
+    plan.restore.forEach(id => tx.update(db.collection("sales").doc(id), { tableRelease: FieldValue.delete(), updatedAt: now }));
+    plan.move.forEach(id => tx.update(db.collection("sales").doc(id), { tabId: plan.tabId, orderReference: plan.orderReference, updatedAt: now }));
+    tx.create(db.collection("audit_logs").doc(deterministicId("release-undo", `${tenantId}:${tabId}:${now.toMillis()}`)), {
+      tenantId, branchId, actorStaffId: staffId, action: "table.release_undone", entityId: tabId, createdAt: now,
+      metadata: { tableNumber, orderReference: plan.orderReference, restoredSaleIds: plan.restore, movedSaleIds: plan.move,
+        fromTabId: plan.fromTabId, owedMinor: plan.owedMinor } });
+    return { saleId: plan.restore[0], tabId, tableNumber, orderReference: plan.orderReference, owedMinor: plan.owedMinor, moved: plan.move.length };
+  });
+}
+
+export const undoTableRelease = onCall({ region: FUNCTION_REGION }, withTableRefresh(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in before undoing a release.");
+  return undoTableReleaseTab(request.auth.token, request.data);
+}));
 
 export const releaseTable = onCall({ region: FUNCTION_REGION }, withTableRefresh(async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in before releasing a table.");

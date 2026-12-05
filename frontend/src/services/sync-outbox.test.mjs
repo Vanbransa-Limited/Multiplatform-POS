@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { isNonBillableAdjustment, missingReceivable } from './checkout-rounds.js';
+import { isNonBillableAdjustment, missingReceivable, uploadIdentity } from './checkout-rounds.js';
 
 // sync.js reaches for Dexie through a bundler-resolved path, so the predicate
 // is lifted out of the source the same way pullSales is in financial-sync.
@@ -138,7 +138,7 @@ function payloadFor({ payments, lines = [{ product_id: 'p1', qty: 1, line_total:
 
   const table = (rows) => ({ where: () => ({ equals: () => ({ toArray: async () => rows }) }) });
   const build = new Function(
-    'db', 'isReceivable', 'mapPaymentMethod', 'toMinor', 'staffDiscountAsLineDiscounts', 'TENANT_ID', 'isNonBillableAdjustment', 'missingReceivable',
+    'db', 'isReceivable', 'mapPaymentMethod', 'toMinor', 'staffDiscountAsLineDiscounts', 'TENANT_ID', 'isNonBillableAdjustment', 'missingReceivable', 'uploadIdentity', 'state',
     `return ${body}`,
   )(
     { sale_lines: table(lines), payments: { ...table(payments), put: async row => saved.push(row) }, shifts: { get: async () => ({ user_id: 'staff-1' }) } },
@@ -147,7 +147,7 @@ function payloadFor({ payments, lines = [{ product_id: 'p1', qty: 1, line_total:
     (amount) => Math.round(Number(amount) * 100),
     (rows) => rows,
     'tenant',
-    isNonBillableAdjustment, missingReceivable,
+    isNonBillableAdjustment, missingReceivable, uploadIdentity, { currentUser: { id: 'staff-1' }, cloudShiftId: 'sh1' },
   );
 
   return build({

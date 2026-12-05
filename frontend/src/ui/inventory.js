@@ -381,7 +381,9 @@ export class InventoryView {
     const view = paginate(products, this.ledgerPage);
     this.ledgerPage = view.page;
 
-    if (!preserveSearch || !pane.querySelector('#ledg-search')) {
+    // Typing in search keeps the toolbar; only a rebuilt toolbar is bound again.
+    const rebuilt = !preserveSearch || !pane.querySelector('#ledg-search');
+    if (rebuilt) {
     this.actionSheet?.dispose(); this.actionSheet = null;
     pane.innerHTML = `
       <div class="control-bar inventory-search-toolbar phone-sticky-toolbar">
@@ -554,10 +556,13 @@ Past sales keep it. You can add it again later.`)) return;
       });
     }
 
-    if (this.canEditCatalogue) {
+    // Each keystroke used to bind these again, adding one more "Actions" button
+    // per letter until the search box was squeezed shut on phones (5 Dec 2026).
+    if (this.canEditCatalogue && rebuilt) {
       this.bindImportEvents(pane);
       await this.bindProductEditorEvents(pane);
       if (this.disposed || !pane.isConnected) return;
+      this.actionSheet?.dispose();
       this.actionSheet = createMobileFilters({
         container: this.container, toolbar: pane.querySelector('.control-bar'),
         controls: ['#ledg-add-prod-btn', '#ledg-import-btn', '#ledg-template-btn', '#ledg-names-template-btn'].map(selector => pane.querySelector(selector)),

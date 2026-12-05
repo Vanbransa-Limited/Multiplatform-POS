@@ -1063,6 +1063,14 @@ function intentMatches(
     && intent.providerTransactionId === receipt;
 }
 
+/**
+ * A failed query only conflicts with a success callback. A failure callback
+ * (1032 cancelled, 1037 unreachable) beside a query still saying 4999
+ * "processing" means no money moved; calling that "ambiguous" locked bills
+ * INV-BH001-004142/004008/004010 against voiding (2–3 Dec 2026).
+ */
+export const outcomesConflict = (callbackCode: unknown, queryCode: number) => callbackCode === 0 && queryCode !== 0;
+
 export async function verifyAttempt(
   attemptId: string,
   attemptRef: DocumentReference,
@@ -1086,7 +1094,7 @@ export async function verifyAttempt(
 
     const callback = storedCallback(current.callbackClaim);
     if (providerResult.resultCode !== 0) {
-      if (callback && callback.resultCode !== providerResult.resultCode) {
+      if (callback && outcomesConflict(callback.resultCode, providerResult.resultCode)) {
         transaction.update(attemptRef, {
           status: "ambiguous",
           resultCode: providerResult.resultCode,
@@ -1103,19 +1111,20 @@ export async function verifyAttempt(
       }
 
       const now = Timestamp.now();
+      const final = callback ?? providerResult;
       transaction.update(attemptRef, {
         status: "failed",
-        resultCode: providerResult.resultCode,
-        resultDesc: providerResult.resultDesc,
-        verifiedBy: "stk_query",
+        resultCode: final.resultCode,
+        resultDesc: final.resultDesc,
+        verifiedBy: callback ? "callback_and_stk_query" : "stk_query",
         updatedAt: now,
         completedAt: now,
       });
       return {
         ...current,
         status: "failed",
-        resultCode: providerResult.resultCode,
-        resultDesc: providerResult.resultDesc,
+        resultCode: final.resultCode,
+        resultDesc: final.resultDesc,
       };
     }
 

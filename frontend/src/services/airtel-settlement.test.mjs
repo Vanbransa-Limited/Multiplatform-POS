@@ -29,6 +29,8 @@ function view(reference, rounds = [{ id: 'r1', sale_uuid: 'uuid-1', synced_at: '
     recordSettlementLocally: async (round, result) => recorded.push([round.id, result.method]),
     settleRoundLocally: async () => { throw new Error('an Airtel ID is never settled on the device alone'); },
     pushSettledRounds: async () => ({ ok: true }), loadPosOrders: async () => {}, renderCustomerBoard() {}, hideModal() {}, openInvoiceModal: async () => {},
+    // The M-Pesa receipt check is inert for Airtel; it is exercised in mpesa-receipt-check.test.mjs.
+    syncSettleConfirm() {}, receiptCheck: { reset() {}, refresh: async () => {} },
     message: () => nodes.get('#settle-message').textContent, recorded };
 }
 

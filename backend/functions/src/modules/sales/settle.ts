@@ -576,11 +576,14 @@ export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(a
 
     tx.create(db.collection('audit_logs').doc(), {
       tenantId: actor.tenantId,
+      branchId: sale.branchId ?? null,
       actorStaffId: actor.staffId,
       action: 'sale.settled',
       entityId: saleId,
       metadata: { invoiceNumber: sale.invoiceNumber ?? null, method, reference: reference || null, dueMinor, settledMinor, receivedMinor,
-        requestId, paymentId: settlementRef.id, verified, receiptAllocationId: receiptClaim?.allocationId || null },
+        requestId, paymentId: settlementRef.id, verified, receiptAllocationId: receiptClaim?.allocationId || null,
+        // What the receipt had left once this payment took its share (typed-code M-Pesa only).
+        receiptAvailableAfterMinor: availableMinor },
       createdAt: now,
     });
 

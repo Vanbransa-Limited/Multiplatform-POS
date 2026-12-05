@@ -5,6 +5,7 @@ import { billableCheckoutRounds } from './checkout-rounds.js';
 import { saleAsOrder } from './customer-orders.js';
 import { toMinor } from './tender.js';
 import { manualReceipt } from './manual-receipt.js';
+import { kes } from './mpesa-receipt-check.js';
 import { recoveryScope } from './stk-recovery.js';
 const source=(await readFile(new URL('../ui/till.js',import.meta.url),'utf8')).replace(/\r\n/g,'\n');
 
@@ -55,8 +56,11 @@ test('Till code payment reserves the bill at the amount this till shows, so a wi
     manualReceipt,{getElementById:id=>nodes.get(id)},true,()=>{},{syncManager:{publishSale:async id=>rounds[id]}},
     async input=>{claims.push(input);throw Error('The amount due changed. Refresh orders before taking payment.');},'device',db,
     method=>method==='PROFORMA',toMinor,async()=>{throw Error('settleSale must not run');},async()=>{});
-  await assert.rejects(run.call({roundsBeingSettled:async()=>['r1','r2'],totals:{total:700},releaseHeldLease(){}}),/amount due changed/);
+  let refreshed=0;
+  const receiptCheck={submission:async()=>manualReceipt('TESTA00001','700'),reset(){},refresh:async()=>{refreshed++;}};
+  await assert.rejects(run.call({roundsBeingSettled:async()=>['r1','r2'],totals:{total:700},releaseHeldLease(){},receiptCheck}),/amount due changed/);
   assert.equal(claims[0].expectedMinor,70000);
+  assert.equal(refreshed,1,'a refused payment re-reads the receipt so the panel shows what it holds now');
 });
 
 test('Till STK carries the reserved saved-bill UUIDs, original total and no new service surcharge', async()=>{
@@ -82,7 +86,8 @@ test('Till STK carries the reserved saved-bill UUIDs, original total and no new 
   assert.deepEqual(calls[1].lines,[]);
 });
 
-test('Till records a typed receipt without lookup and keeps the unpaid remainder on the bill', async () => {
+/** Runs the Till's real settlePendingByCode with a stubbed receipt check and server. */
+function tillByCode({ submission, settleResult, claimCalls = [] }) {
   const start = source.indexOf('  async settlePendingByCode()');
   const body = source.slice(start, source.indexOf('\n  async settlePendingOrder()', start)).replace('async settlePendingByCode()', 'async function settlePendingByCode()');
   const nodes = new Map([['pay-mpesa-code', { value: 'UKL0B2RHOX' }], ['pay-mpesa-amount', { value: '400' }], ['checkout-due-amount', {}]]);
@@ -90,15 +95,39 @@ test('Till records a typed receipt without lookup and keeps the unpaid remainder
   const round = { id: 'round', sale_uuid: 'saved-uuid' };
   const state = { syncManager: { publishSale: async () => round } };
   const db = { payments: { where: () => ({ equals: () => ({ toArray: async () => [{ method: 'CREDIT', amount: 1000 }] }) }) } };
-  const run = new Function('manualReceipt', 'document', 'firebaseConfigured', 'showNotification', 'state', 'claimSalePayment', 'DEVICE_ID', 'db', 'isReceivable', 'toMinor', 'settleSale', 'recordReceiptSettlement', `return ${body}`)(
-    manualReceipt, { getElementById: id => nodes.get(id) }, true, text => notices.push(text), state,
-    async () => ({ dueMinor: 100000 }), 'device', db, method => method === 'CREDIT', toMinor,
-    async input => { calls.push(input); return { settledMinor: 40000, outstandingMinor: 60000, availableMinor: 0 }; }, async () => {});
-  const view = { roundsBeingSettled: async () => ['round'], settlementRequestId: 'checkout', totals: { total: 1000 }, releaseHeldLease() {} };
-  assert.equal(await run.call(view), false);
-  assert.equal(calls[0].receiptAmountMinor, 40000);
-  assert.equal(calls[0].amountMinor, undefined, 'The server decides the usable balance');
-  assert.equal(view.totals.total, 600);
-  assert.match(notices[0], /600.00 still due/);
-  assert.equal(nodes.get('pay-mpesa-amount').value, '');
+  const run = new Function('kes', 'document', 'firebaseConfigured', 'showNotification', 'state', 'claimSalePayment', 'DEVICE_ID', 'db', 'isReceivable', 'toMinor', 'settleSale', 'recordReceiptSettlement', `return ${body}`)(
+    kes, { getElementById: id => nodes.get(id) }, true, text => notices.push(text), state,
+    async (input) => { claimCalls.push(input); return { dueMinor: 100000 }; }, 'device', db, method => method === 'CREDIT', toMinor,
+    async input => { calls.push(input); return settleResult; }, async () => {});
+  const receiptCheck = { submission, reset() { nodes.get('pay-mpesa-code').value = ''; nodes.get('pay-mpesa-amount').value = ''; }, refresh: async () => {} };
+  const view = { roundsBeingSettled: async () => ['round'], settlementRequestId: 'checkout', totals: { total: 1000 }, releaseHeldLease() {}, receiptCheck };
+  return { run: () => run.call(view), calls, notices, nodes, view };
+}
+
+test('Till records a new receipt with its amount and keeps the unpaid remainder on the bill', async () => {
+  const t = tillByCode({ submission: async () => manualReceipt('UKL0B2RHOX', '400'), settleResult: { settledMinor: 40000, outstandingMinor: 60000, availableMinor: 0 } });
+  assert.equal(await t.run(), false);
+  assert.equal(t.calls[0].receiptAmountMinor, 40000);
+  assert.equal(t.calls[0].amountMinor, undefined, 'The server decides the usable balance');
+  assert.equal(t.view.totals.total, 600);
+  assert.match(t.notices[0], /600.00 still due/);
+  assert.equal(t.nodes.get('pay-mpesa-amount').value, '');
+});
+
+test('Till reuses a known receipt by code alone and says what stays on it', async () => {
+  const t = tillByCode({ submission: async () => ({ reference: 'TESTB00001' }), settleResult: { settledMinor: 40000, outstandingMinor: 60000, availableMinor: 200000 } });
+  assert.equal(await t.run(), false);
+  assert.equal(t.calls[0].reference, 'TESTB00001');
+  assert.equal('receiptAmountMinor' in t.calls[0], false, 'the recorded total is never retyped or sent');
+  assert.match(t.notices[0], /600.00 still due/);
+});
+
+test('Till stops a used-up receipt before reserving the bill or calling the server', async () => {
+  const claims = [];
+  const t = tillByCode({ claimCalls: claims, submission: async () => { throw new Error('This M-Pesa receipt has already been fully used. KES 700.00 was allocated to INV-TEST-004280. There is no remaining balance to apply.'); } });
+  assert.equal(await t.run(), false);
+  assert.equal(claims.length, 0);
+  assert.equal(t.calls.length, 0);
+  assert.match(t.notices[0], /already been fully used.*INV-TEST-004280/);
+  assert.doesNotMatch(t.notices[0], /\[400\]/);
 });

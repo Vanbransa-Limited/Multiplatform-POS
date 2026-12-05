@@ -5,8 +5,9 @@ import {
   watchCustomerOrders, updateCustomerOrder, printCustomerOrder, kitchenTicket,
   ORDER_TABS, orderStats, visibleOrders, renderOrderGrid, saleAsOrder, placedAt, handledBy, mergeTabRounds, sortOrders,
   chargeCustomerOrder, checkCustomerOrderPayment, settleCustomerOrderByCode, settleCustomerOrderCard,
-  settleCustomerOrderBank, settleCustomerOrderCash, settleSale, claimSalePayment, voidSale,
+  settleCustomerOrderBank, settleCustomerOrderCash, settleSale, claimSalePayment, voidSale, lookupMpesaReceipt,
 } from '../services/customer-orders';
+import { createReceiptCheck, kes } from '../services/mpesa-receipt-check';
 import { activeTenantId, pullSales } from '../services/catalogue';
 import { pullOpenOrders, collapseOpenOrders } from '../services/open-orders';
 import { quickFinancialPeriod, tradingRange } from '../services/financial-period';
@@ -417,6 +418,7 @@ export class OrdersView {
                   <label for="settle-receipt-amount">Amount on receipt (KES)</label>
                   <input id="settle-receipt-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="Enter receipt amount">
                 </div>
+                <div id="settle-receipt-panel" class="receipt-panel hidden" role="status" aria-live="polite"></div>
                 <p id="settle-note" style="font-size:13px;color:var(--text-secondary);line-height:1.5;margin:0;">
                   Enter the code from the payment message.
                 </p>
@@ -945,6 +947,19 @@ export class OrdersView {
 
     this.container.querySelector('#settle-close').addEventListener('click', () => this.hideModal('#settle-modal'));
     this.container.querySelector('#settle-confirm').addEventListener('click', (event) => void this.settle(event.target));
+    // One receipt check for this dialog; the server decides, this previews and blocks used-up codes.
+    this.receiptCheck = createReceiptCheck({
+      lookup: lookupMpesaReceipt,
+      branchId: () => this.settleTarget()?.branchId || state.currentBranch?.id,
+      dueMinor: () => this.settleDueShownMinor(),
+      invoice: () => this.settleTarget()?.ref || '',
+      active: () => this.settleMethod === 'mpesa',
+      codeInput: this.container.querySelector('#settle-reference'),
+      amountWrap: this.container.querySelector('#settle-receipt-amount-wrap'),
+      amountInput: this.container.querySelector('#settle-receipt-amount'),
+      panel: this.container.querySelector('#settle-receipt-panel'),
+      onChange: () => this.syncSettleConfirm(),
+    });
 
     this.container.querySelector('#pay-close').addEventListener('click', () => this.hideModal('#pay-modal'));
 
@@ -1200,8 +1215,8 @@ export class OrdersView {
     this.container.querySelector('#settle-summary').textContent =
       `Invoice ${order.ref} · ${order.customerName}${order.cashierName ? ` · billed by ${order.cashierName}` : ''}`;
     this.container.querySelector('#settle-message').textContent = '';
-    this.container.querySelector('#settle-reference').value = '';
-    this.container.querySelector('#settle-receipt-amount').value = '';
+    // Clears the code, the amount and any receipt shown for the previous bill.
+    this.receiptCheck?.reset();
     // One key per opening of this modal: a retried push must not raise a
     // second prompt for a payment the backend may already have taken.
     this.settleStkKey = `mpesa_${crypto.randomUUID()}`;
@@ -1263,7 +1278,9 @@ export class OrdersView {
 
   selectSettleMethod(method) {
     this.settleMethod = method;
-    this.container.querySelector('#settle-receipt-amount-wrap').classList.toggle('hidden', method !== 'mpesa');
+    // A code typed before choosing M-Pesa is checked now; other tenders hide the receipt panel.
+    if (method === 'mpesa') void this.receiptCheck?.refresh();
+    else this.receiptCheck?.render();
     this.container.querySelectorAll('[data-settle-method]').forEach((card) => {
       const chosen = card.dataset.settleMethod === method;
       card.classList.toggle('selected', chosen);
@@ -1275,7 +1292,7 @@ export class OrdersView {
     const pushing = method === 'stk';
     this.container.querySelector('#settle-stk-inputs').classList.toggle('hidden', !pushing);
     this.container.querySelector('#settle-reference-inputs').classList.toggle('hidden', !method || pushing);
-    this.container.querySelector('#settle-confirm').disabled = !method;
+    this.syncSettleConfirm();
     if (!method) {
       this.container.querySelector('#settle-confirm').innerText = 'Choose a payment method';
       return;
@@ -1677,7 +1694,20 @@ export class OrdersView {
     this.settlingInFlight = true;
     button.disabled = true;
     try { return await this.performSettlement(button); }
-    finally { this.settlingInFlight = false; button.disabled = !this.settleMethod; }
+    finally { this.settlingInFlight = false; this.syncSettleConfirm(); }
+  }
+
+  /** Record payment is off without a tender, while a payment runs, and for an M-Pesa code that cannot pay. */
+  syncSettleConfirm() {
+    const button = this.container.querySelector('#settle-confirm');
+    if (button) button.disabled = !this.settleMethod || Boolean(this.settlingInFlight) || !(this.receiptCheck?.canSubmit() ?? true);
+  }
+
+  /** The amount the dialog shows as due, which follows the split-bill picker. */
+  settleDueShownMinor() {
+    const text = this.container.querySelector('#settle-due')?.textContent || '';
+    const value = Number(text.replace(/[^0-9.]/g, ''));
+    return Number.isFinite(value) ? Math.round(value * 100) : 0;
   }
 
   async performSettlement(button) {
@@ -1712,7 +1742,10 @@ export class OrdersView {
     }
     let receipt;
     if (method === 'mpesa') {
-      try { receipt = manualReceipt(reference, this.container.querySelector('#settle-receipt-amount').value); }
+      // A known receipt pays by code alone; only a new one sends the amount on its message.
+      // A used-up or refused code stops here, before the bill is reserved.
+      message.textContent = '';
+      try { receipt = await this.receiptCheck.submission(); }
       catch (error) { message.textContent = error.message; return; }
     }
     if (method === 'cash' && !cashIsEnabled()) return;
@@ -1761,7 +1794,7 @@ export class OrdersView {
             saleUuid: round.sale_uuid, checkoutId: this.settleRequestId,
             requestId: method === 'mpesa' ? `${this.settleRequestId}-${reference}-${round.sale_uuid}` : `${this.settleRequestId}-${index}`,
             method, reference,
-            ...(receipt ? { receiptAmountMinor: receipt.receiptAmountMinor } : {}),
+            ...(receipt?.receiptAmountMinor !== undefined ? { receiptAmountMinor: receipt.receiptAmountMinor } : {}),
           })
           : await this.settleRoundLocally(round, { method, reference });
         await this.recordSettlementLocally(round, result, index);
@@ -1784,19 +1817,24 @@ export class OrdersView {
       const freed = freedTable ? ` Table ${freedTable} is now free.` : '';
       const remainingMinor = Math.max(0, order.dueMinor - appliedMinor);
       this.container.querySelector('#settle-due').textContent = `KES ${(remainingMinor / 100).toFixed(2)}`;
+      // What the server says the receipt still holds, for the next bill it may pay.
+      const receiptLeft = method === 'mpesa' && Number.isFinite(availableMinor) && availableMinor > 0
+        ? ` ${kes(availableMinor)} stays on ${reference} for another bill.` : '';
       message.textContent = `Applied KES ${(appliedMinor / 100).toFixed(2)}. `
         + (remainingMinor > 0 ? `KES ${(remainingMinor / 100).toFixed(2)} still due. Enter the next code or choose another payment method.` : 'Bill fully paid.')
-        + (reached.ok ? '' : ` Sync warning: ${reached.reason}`) + freed;
-      this.container.querySelector('#settle-reference').value = '';
-      this.container.querySelector('#settle-receipt-amount').value = '';
+        + receiptLeft + (reached.ok ? '' : ` Sync warning: ${reached.reason}`) + freed;
+      this.receiptCheck.reset();
+      if (receiptLeft && remainingMinor <= 0) showNotification(receiptLeft.trim(), 'info');
       if (remainingMinor <= 0) {
         this.hideModal('#settle-modal');
         if (rounds[0]?.id) void this.openInvoiceModal(rounds[0].id);
       }
     } catch (error) {
       message.textContent = error.message || 'That payment could not be recorded.';
+      // Another till may have spent the receipt meanwhile: show what it holds now.
+      if (method === 'mpesa') void this.receiptCheck.refresh();
     } finally {
-      button.disabled = !this.settleMethod;
+      this.syncSettleConfirm();
     }
   }
 

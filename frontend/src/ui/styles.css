@@ -3154,6 +3154,21 @@ textarea:focus {
 .pay-message.ok { color: var(--accent-green); }
 .pay-message.bad { color: var(--accent-rose); }
 
+/* M-Pesa receipt check, shared by Till and Orders (mpesa-receipt-check.js). */
+.receipt-panel { margin-top: 10px; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
+.receipt-summary { border: 1px solid var(--border-color); border-radius: 10px; padding: 10px 12px; background: var(--bg-surface); }
+.receipt-summary--exhausted { border-color: var(--accent-rose); }
+.receipt-summary-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--text-primary); font-weight: 700; }
+.receipt-status { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent-amber); }
+.receipt-summary--exhausted .receipt-status { color: var(--accent-rose); }
+.receipt-row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.receipt-row strong { color: var(--text-primary); }
+.receipt-history { padding: 4px 0; }
+.receipt-history ul { margin: 2px 0 0; padding-left: 18px; color: var(--text-primary); }
+.receipt-note { margin: 6px 0 0; }
+.receipt-note--error, .receipt-summary--exhausted .receipt-note { color: var(--accent-rose); }
+.receipt-retry { margin-top: 6px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border-hover); background: transparent; color: var(--text-primary); cursor: pointer; }
+
 .pay-foot { display: flex; justify-content: flex-end; margin-top: 22px; }
 
 @media (max-width: 720px) {

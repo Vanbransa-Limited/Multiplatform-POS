@@ -1308,7 +1308,7 @@ export class OrdersView {
     const note = this.container.querySelector('#settle-note');
 
     const copy = {
-      mpesa: ['M-Pesa code, e.g. QGH4T21XZ9', 'Enter the code and amount from the payment message.'],
+      mpesa: ['M-Pesa code, e.g. QGH4T21XZ9', 'Enter the code from the payment message. A new receipt also needs the amount on that message.'],
       bank_transfer: ['Bank reference on the transfer (optional)', 'Recorded exactly as typed, so the transfer on the statement can be matched back to this invoice. Nothing verifies it here.'],
       cash: ['Who received it, or a note (optional)', 'Recorded as cash taken at the counter, on the word of whoever is signed in.'],
       card: ['Terminal approval code (optional)', 'Records money the card terminal already took. There is no card integration.'],

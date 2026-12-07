@@ -497,7 +497,7 @@ export class TillView {
                 </div>
                 <div id="pay-mpesa-receipt-panel" class="receipt-panel hidden" role="status" aria-live="polite"></div>
                 <p style="font-size:13px;color:var(--text-secondary);margin-top:8px;line-height:1.5;">
-                  Enter the code and amount from the payment message.
+                  Enter the code from the payment message. A new receipt also needs the amount on that message.
                 </p>
               </div>
 

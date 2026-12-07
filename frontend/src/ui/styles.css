@@ -1364,6 +1364,12 @@ body.dark-mode {
   cursor: pointer;
 }
 
+/* A disabled tender (a fully used M-Pesa receipt, a payment in flight) must not look pressable. */
+.confirm-pay-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .cancel-pay-btn {
   background: transparent;
   border: 1px solid var(--border-color);

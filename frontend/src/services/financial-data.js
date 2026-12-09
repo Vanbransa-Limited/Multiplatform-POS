@@ -3,6 +3,17 @@ import { currentClaims, getFirebase } from './firebase.js';
 import { financialSnapshot } from './financial-snapshot.js';
 import { tradingDayConfig } from './financial-period.js';
 
+/** Manager bill reviews: notes kept beside a bill, never part of its ledger status. */
+export async function loadBillReviews() {
+  const [fb, claims] = await Promise.all([getFirebase(), currentClaims()]);
+  if (!fb || !claims?.tenant_id) return [];
+  const { query, collection, where, getDocsFromServer } = fb.firestore;
+  // shortcut: reads every review the business has; query per bill (entityIds array-contains) once there are thousands.
+  const snapshot = await getDocsFromServer(query(collection(fb.dbInstance, 'audit_logs'),
+    where('tenantId', '==', String(claims.tenant_id)), where('action', '==', 'bill.reviewed')));
+  return snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+}
+
 /** Use the signed-in tenant, exactly as the M-Pesa viewer does. Reads never create sale records. */
 export async function loadFinancialSnapshot(from, to, session = 'full') {
   const [fb, claims] = await Promise.all([getFirebase(), currentClaims()]);
@@ -38,7 +49,10 @@ export async function loadFinancialSnapshot(from, to, session = 'full') {
       paidAt: p.received_at,
       settledAt: p.settled_at || null,
       status: 'completed',
-      verified: Boolean(p.verified),
+      // Only explicit answers travel: 1 is proof the device or server recorded,
+      // 0 is the staff's word, anything else is unknown. provider_txn_id is not
+      // passed on, because the device also fills it with typed references.
+      verified: p.verified === 1 || p.verified === true ? true : p.verified === 0 || p.verified === false ? false : undefined,
     }));
     const { dayStartHour, nightStartHour } = tradingDayConfig(null);
     const report = financialSnapshot({
@@ -50,6 +64,8 @@ export async function loadFinancialSnapshot(from, to, session = 'full') {
     report.dayStartHour = dayStartHour;
     report.nightStartHour = nightStartHour;
     report.dataSource = 'Local device ledger (offline / standalone mode). Whole organization.';
+    // Bill Resolution reads these; offline rows are never complete enough to issue documents from.
+    report.records = { tenantId, sales: serverSales, payments: serverPayments, attempts: [], complete: false, loadedAt: Date.now() };
     return report;
   }
   const tenantId = String(claims.tenant_id);
@@ -109,6 +125,10 @@ export async function loadFinancialSnapshot(from, to, session = 'full') {
   report.dayStartHour = dayStartHour;
   report.nightStartHour = nightStartHour;
   const failed = names.filter((_, i) => results[i].status === 'rejected');
+  // The same rows, not cut to the period, for Bill Resolution: no second read.
+  report.records = { tenantId, sales: records[0], payments: records[1], attempts: records[2],
+    // A non-manager only reads their own STK prompts, so their view of a bill is partial.
+    complete: manages && !['sales', 'payments', 'mpesa_payments'].some(name => failed.includes(name)), loadedAt: Date.now() };
   const labels = { sales: 'sales', payments: 'payment ledger', mpesa_payments: 'M-Pesa confirmations', customer_orders: 'customer orders', open_orders: 'orders held on tills', proformas: 'proforma invoices' };
   // Say which account the figures belong to, always. A report that is quietly
   // narrowed to one staff member looks exactly like a quiet night otherwise.

@@ -54,6 +54,7 @@ test('Finance renders filters without waiting for trading-hour or ledger request
   const load = await method('finance', 'load', {
     cachedTradingHours: () => ({ dayStartHour: 6 }), pullTradingHours: stalled, createMobileFilters: () => ({}),
     ProformaRegister: class { async load() {} dispose() {} },
+    BillResolutionPanel: class {}, state: {}, loadBillReviews: async () => [], callFunction: async () => ({}),
   });
   await load.call({ container: { querySelector() {} }, render: () => calls.push('render'), bindEvents: () => calls.push('bind'),
     sectionFromLocation: () => 'overview', selectSection() {}, loadMetrics: () => { calls.push('metrics'); return stalled(); } });

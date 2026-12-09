@@ -328,7 +328,9 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
       amount: (Number(doc.amountMinor) || 0) / 100,
       reference: doc.reference || '',
       provider_txn_id: doc.providerTransactionId || doc.reference || '',
-      verified: doc.verified === false ? 0 : 1,
+      // Kept as the server said it: an absent flag stays unknown (null), so the
+      // offline Financials view can never read it as a provider confirmation.
+      verified: doc.verified === false ? 0 : doc.verified === true || Boolean(doc.providerTransactionId) ? 1 : null,
       receipt_allocation_id: doc.receiptAllocationId || null, receipt_limit_minor: doc.receiptLimitMinor || null,
       // Set on a receivable once the money it stood for actually arrived.
       settled_at: asIso(doc.settledAt),

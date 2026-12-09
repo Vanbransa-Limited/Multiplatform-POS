@@ -1,7 +1,9 @@
 import { db } from '../db/schema.js';
 import { createMobileFilters } from './mobile-filters.js';
-import { showNotification } from '../context.js';
-import { loadFinancialSnapshot } from '../services/financial-data.js';
+import { showNotification, state } from '../context.js';
+import { BillResolutionPanel } from './bill-resolution.js';
+import { loadFinancialSnapshot, loadBillReviews } from '../services/financial-data.js';
+import { callFunction } from '../services/firebase.js';
 import { pullStaff } from '../services/staff.js';
 import { financialAnswer, timestamp, paymentAttemptLabel } from '../services/financial-snapshot.js';
 import { quickFinancialPeriod, tradingRange } from '../services/financial-period.js';
@@ -26,6 +28,15 @@ export class FinanceView {
     this.bindEvents();
     this.proformaRegister = new ProformaRegister(this.container.querySelector('#fin-proformas'), { onPaid: () => this.loadMetrics() });
     void this.proformaRegister.load();
+    this.billResolution = new BillResolutionPanel(this.container.querySelector('#fin-resolve'), {
+      records: () => this.currentMetrics?.records,
+      refresh: () => this.loadMetrics(),
+      staffName: id => (this.staffNameResolver ? this.staffNameResolver({ staff_id: id }) : id || 'Staff'),
+      business: () => ({ name: state.currentTenant?.trading_name || '', branch: state.currentBranch?.name || '',
+        kraPin: state.currentTenant?.kra_pin || '', phone: state.currentTenant?.phone || '' }),
+      loadReviews: loadBillReviews,
+      submitReview: payload => callFunction('recordBillReview', payload),
+    });
     this.hoursReady = pullTradingHours().then(hours => {
       if (!this.disposed) this.hours = hours;
     }).catch(() => {});
@@ -178,6 +189,7 @@ export class FinanceView {
       '      <button type="button" class="fin-nav-tab active" role="tab" aria-selected="true" data-fin-tab="overview">Overview</button>',
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="payments">Payments</button>',
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="unpaid">Unpaid Table Bills</button>',
+      '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="resolve">Bill Resolution &amp; Receipts</button>',
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="invoices">Proforma Invoices</button>',
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="sales">Sales &amp; Staff</button>',
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="ai">✨ AI Assistant</button>',
@@ -196,7 +208,7 @@ export class FinanceView {
       '      <div class="fin-kpi-top"><span class="fin-kpi-label">Collected</span><span class="fin-kpi-icon">↗</span></div>',
       '      <div>',
       '        <div class="fin-kpi-value" id="fin-hero-collected">0</div>',
-      '        <div class="fin-kpi-sub"><span id="fin-payment-count">0</span> confirmed payments (KES)</div>',
+      '        <div class="fin-kpi-sub"><span id="fin-payment-count">0</span> payments recorded (KES)</div>',
       '      </div>',
       '    </div>',
       '    <div class="fin-kpi-card" data-jump-tab="sales">',
@@ -306,6 +318,7 @@ export class FinanceView {
 
       /* Proforma Invoices Card (Separated from Unpaid Table Orders) */
       '    <section class="fin-surface-card" id="fin-proformas" data-fin-section="invoices"></section>',
+      '    <section class="fin-surface-card" id="fin-resolve" data-fin-section="resolve"></section>',
 
       /* Staff & Sales Card */
       '    <section class="fin-surface-card" data-fin-section="sales">',
@@ -360,6 +373,7 @@ export class FinanceView {
       overview: 'Payments & Finance',
       payments: 'Payments',
       unpaid: 'Unpaid Table Bills',
+      resolve: 'Bill Resolution & Receipts',
       invoices: 'Proforma Invoices',
       sales: 'Sales & Staff',
       ai: 'Finance & AI Assistant',
@@ -401,6 +415,12 @@ export class FinanceView {
         this.renderUnpaidOrdersTable();
       });
     }
+    this.container.querySelector('#fin-unpaid-orders')?.addEventListener('click', (event) => {
+      const query = event.target.closest('[data-resolve-query]')?.dataset.resolveQuery;
+      if (!query) return;
+      this.applyFinTab('resolve');
+      this.billResolution?.search(query);
+    });
     const txSearch = document.getElementById('fin-tx-search');
     if (txSearch) {
       txSearch.addEventListener('input', (e) => {
@@ -561,6 +581,7 @@ export class FinanceView {
       this.renderTransactionsTable();
       this.renderUnpaidOrdersTable();
       this.renderLatestUnpaidSideCard();
+      this.billResolution?.update();
 
       // Render the staff rundown
       const reportBody = document.getElementById('cashier-report-body');
@@ -631,7 +652,7 @@ export class FinanceView {
           + '<td>' + escape(customerOrOrder) + '</td>'
           + '<td>' + escape(staffName(p)) + '</td>'
           + '<td style="font-weight:700;color:#fff;">' + Math.round(Number(p.amount || 0)).toLocaleString() + '</td>'
-          + '<td class="fin-mode-label">' + escape(mode) + (p.status && p.status !== 'SUCCESS' ? ` (${escape(paymentAttemptLabel(p))})` : '') + '</td>'
+          + '<td class="fin-mode-label">' + escape(mode) + ` (${escape(paymentAttemptLabel(p))})` + '</td>'
           + '</tr>';
       }).join('')
       + (transactions.length ? '' : '<tr><td colspan="6" style="text-align:center;color:#a89074;padding:24px;">No payment transactions match this filter.</td></tr>')
@@ -699,7 +720,8 @@ export class FinanceView {
           + '<td>' + refLabel + '</td>'
           + '<td>' + billsInfo + '</td>'
           + '<td style="font-weight:800;color:#fff;">' + Math.round(Number(order.amount || 0)).toLocaleString() + '</td>'
-          + '<td><a class="fin-reconcile" href="' + actionHref + '">' + actionText + '</a></td>'
+          + '<td><a class="fin-reconcile" href="' + actionHref + '">' + actionText + '</a>'
+          + ' <button type="button" class="fin-dark-btn" data-resolve-query="' + escape(order.table_no || order.reference) + '">Diagnose</button></td>'
           + '</tr>';
       }).join('')
       + (rows.length ? '' : '<tr><td colspan="5" style="text-align:center;color:#a89074;padding:24px;">No unpaid table or counter bills in this period. Formal Proforma Invoices are under the Proforma Invoices tab.</td></tr>')

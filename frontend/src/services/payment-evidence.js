@@ -34,21 +34,96 @@ export function paymentEvidence(method, verified) {
   return PROVIDER_METHODS.has(method) ? 'confirmed' : 'recorded';
 }
 
+const CREDIT = new Set(['CREDIT', 'PROFORMA']);
+const DONE = new Set(['COMPLETED', 'PAID', 'SUCCESS']);
+
+/** The M-Pesa code a ledger row names, upper-cased; '' when it has none. */
+export const paymentCode = row => upper(row?.providerTransactionId || row?.reference);
+
+/** A ledger row that counts as money received (not a receivable, not voided, moved or in conflict). */
+export const isReceivedMoney = row => !CREDIT.has(upper(row?.method)) && DONE.has(upper(row?.status || 'completed'));
+
+/**
+ * Which money a ledger row is a portion of. The server gives each M-Pesa code
+ * one allocation for its whole life and stamps it on settlement rows; a
+ * checkout row is not stamped, and its allocation is its own sale
+ * ("sale:<saleId>", as createSale names it). Rows share money only when they
+ * share that identity.
+ */
+export const allocationIdentity = row => (row.receiptAllocationId ? String(row.receiptAllocationId) : `sale:${row.saleId}`);
+
+/**
+ * Safaricom's PAID STK results by code: the amount in cents, or null when the
+ * results for a code disagree or carry no whole positive amount.
+ */
+export function paidStkAmounts(attempts = []) {
+  const amounts = new Map();
+  for (const attempt of attempts) {
+    if (upper(attempt?.status) !== 'PAID' || !attempt.receipt) continue;
+    const code = upper(attempt.receipt);
+    const amount = Number.isSafeInteger(attempt.amountMinor) && attempt.amountMinor > 0 ? attempt.amountMinor : null;
+    amounts.set(code, amounts.has(code) && amounts.get(code) !== amount ? null : amount);
+  }
+  return amounts;
+}
+
+/**
+ * What the ledger recorded for each M-Pesa code, per row: the claim's limit
+ * when the server stamped one, otherwise the sum of the rows sharing the
+ * code's allocation. null when the code is recorded as separate payments
+ * (no shared allocation), because then no single recorded total exists.
+ */
+export function recordedCodeTotals(rows = []) {
+  const byCode = new Map();
+  for (const row of rows) {
+    if (!isReceivedMoney(row) || paymentMethodKey(row.method) !== 'mpesa' || !paymentCode(row)) continue;
+    const code = paymentCode(row);
+    if (!byCode.has(code)) byCode.set(code, []);
+    byCode.get(code).push(row);
+  }
+  const whole = value => (Number.isSafeInteger(Number(value)) ? Number(value) : null);
+  const totals = new Map();
+  for (const group of byCode.values()) {
+    const shared = new Set(group.map(allocationIdentity)).size === 1;
+    const limit = group.map(row => row.receiptLimitMinor).find(value => value != null);
+    const total = !shared ? null
+      : limit != null ? whole(limit)
+        : group.reduce((sum, row) => (sum === null || whole(row.amountMinor) === null ? null : sum + whole(row.amountMinor)), 0);
+    for (const row of group) totals.set(row, total);
+  }
+  return totals;
+}
+
+/**
+ * Does Safaricom's STK result for a code agree with what was recorded for it?
+ *   none     - no paid STK result for the code
+ *   unknown  - a paid result without a usable amount, or no single recorded total
+ *   match    - the amounts are exactly equal, in cents
+ *   mismatch - the provider confirmed a different amount
+ */
+export function stkAmountCheck(code, recordedTotalMinor, paidAmounts = new Map()) {
+  if (!code || !paidAmounts.has(code)) return 'none';
+  const provider = paidAmounts.get(code);
+  if (provider == null || !Number.isSafeInteger(recordedTotalMinor)) return 'unknown';
+  return provider === recordedTotalMinor ? 'match' : 'mismatch';
+}
+
 /**
  * Evidence for a server ledger row ({ method, verified, providerTransactionId, reference }).
  *
  * M-Pesa needs provider proof: the server's verified flag (written only with
  * proof), the provider transaction id copied from a confirmed intent, or a
- * paid STK result for the same code in `confirmedCodes`. An explicit false is
- * only overturned by that STK result. Cash carries no flag on the server, so
- * only an explicit false makes it the cashier's word. Card, bank and Airtel
- * never become confirmed because a flag is missing.
+ * paid STK result for the same code whose amount exactly matches what was
+ * recorded for it (stkCheck === 'match'). An explicit false is only
+ * overturned by that matching result; a different amount never confirms.
+ * Cash carries no flag on the server, so only an explicit false makes it the
+ * cashier's word. Card, bank and Airtel never become confirmed because a flag
+ * is missing.
  */
-export function ledgerEvidence(row, confirmedCodes = new Set()) {
+export function ledgerEvidence(row, stkCheck = 'none') {
   const method = paymentMethodKey(row?.method);
   if (method === 'mpesa') {
-    const code = upper(row.providerTransactionId || row.reference);
-    const proven = (code && confirmedCodes.has(code))
+    const proven = stkCheck === 'match'
       || (row.verified !== false && (row.verified === true || Boolean(String(row.providerTransactionId ?? '').trim())));
     return proven ? 'confirmed' : 'recorded';
   }

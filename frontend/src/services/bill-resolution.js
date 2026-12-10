@@ -8,7 +8,7 @@
  */
 import { timestamp } from './financial-snapshot.js';
 import { money as kes } from './receipt-document.js';
-import { EVIDENCE_LABEL, ledgerEvidence, paymentMethodKey } from './payment-evidence.js';
+import { EVIDENCE_LABEL, ledgerEvidence, paymentMethodKey, paymentCode, allocationIdentity, paidStkAmounts, recordedCodeTotals, stkAmountCheck } from './payment-evidence.js';
 
 export const BILL_STATES = {
   PAID_VERIFIED: 'PAID — VERIFIED',
@@ -70,15 +70,7 @@ export function reviewsByBill(rows) {
 /** The Receipt Centre's method names: the shared ledger rule. */
 export const receiptMethod = paymentMethodKey;
 
-const reference = row => upper(row.providerTransactionId || row.reference);
-/**
- * Which money a ledger row is a portion of. The server gives each M-Pesa code
- * one allocation for its whole life and stamps it on settlement rows; a
- * checkout row is not stamped, and its allocation is its own sale
- * ("sale:<saleId>", as createSale names it). Rows share money only when they
- * share that identity.
- */
-const allocationIdentity = row => (row.receiptAllocationId ? String(row.receiptAllocationId) : `sale:${row.saleId}`);
+const reference = paymentCode;
 // Kenyan numbers match on their last nine digits (07.., 2547.., +2547..); only the last three are ever shown.
 const phoneKey = phone => String(phone || '').replace(/\D/g, '').slice(-9);
 
@@ -126,7 +118,9 @@ export function resolveBills({ tenantId, sales = [], payments = [], attempts = [
   const rowsBySale = group(ledger, row => row.saleId);
   const invoiceOf = new Map(saleList.map(s => [s.id, String(s.invoiceNumber || s.id)]));
   const isMoney = row => !CREDIT.has(upper(row.method)) && DONE.has(upper(row.status || 'completed'));
-  const paidReceipts = new Set(stk.filter(a => upper(a.status) === 'PAID' && a.receipt).map(a => upper(a.receipt)));
+  // Safaricom's paid STK amounts by code, and what the ledger recorded for each code.
+  const stkAmounts = paidStkAmounts(stk);
+  const codeTotals = recordedCodeTotals(ledger);
 
   // One M-Pesa code on several rows is one payment only when every row carries
   // the same allocation. Otherwise it is a duplicate record: never summed, and
@@ -175,10 +169,13 @@ export function resolveBills({ tenantId, sales = [], payments = [], attempts = [
     const outstandingMinor = credit.filter(row => !row.settledAt).reduce((t, row) => t + int(row.amountMinor), 0);
     const paid = rows.filter(isMoney).map((row) => {
       const method = receiptMethod(row.method);
-      const evidence = ledgerEvidence(row, paidReceipts);
+      // An STK result confirms a code only when its amount equals what was recorded for that code.
+      const stkCheck = method === 'mpesa' ? stkAmountCheck(reference(row), codeTotals.get(row), stkAmounts) : 'none';
+      const evidence = ledgerEvidence(row, stkCheck);
       return { id: row.id, key: paymentKey(row), reference: reference(row), method, evidence, verified: evidence !== 'recorded',
         amountMinor: int(row.amountMinor), paidAt: iso(row.paidAt || row.createdAt),
-        limitMinor: row.receiptLimitMinor == null ? null : int(row.receiptLimitMinor), ambiguous: ambiguousRows.get(row) || '' };
+        limitMinor: row.receiptLimitMinor == null ? null : int(row.receiptLimitMinor), ambiguous: ambiguousRows.get(row) || '',
+        stkCheck, recordedTotalMinor: codeTotals.get(row) ?? null, providerAmountMinor: stkCheck === 'none' ? null : stkAmounts.get(reference(row)) };
     });
     const conflicts = rows.filter(row => upper(row.status) === 'RECEIPT_CONFLICT');
     const prompts = (attemptsBySale.get(sale.id) || []).map(a => {
@@ -195,6 +192,12 @@ export function resolveBills({ tenantId, sales = [], payments = [], attempts = [
       if (conflicts.length) reasons.push(`Receipt code already recorded elsewhere: ${conflicts.map(reference).join(', ')}`);
       for (const text of new Set(paid.map(p => p.ambiguous).filter(Boolean))) reasons.push(text);
       for (const p of paid) if (overAllocated.has(p.key)) reasons.push(`M-Pesa code ${p.reference} is allocated to more than it paid`);
+      // Both amounts, never one silently replacing the other.
+      for (const p of paid) {
+        if (p.stkCheck === 'mismatch') {
+          reasons.push(`M-Pesa confirmed ${p.reference} at ${kes(p.providerAmountMinor)}, but ${kes(p.recordedTotalMinor)} is recorded against it: the provider-confirmed amount differs from the recorded amount`);
+        }
+      }
       if (paidMinor > totalMinor) reasons.push('More money is recorded against this bill than it totals');
       else if (paidMinor + outstandingMinor !== totalMinor) reasons.push('Paid and unpaid amounts do not add up to the bill total');
       const ledgerReceipts = new Set(paid.map(p => p.reference));

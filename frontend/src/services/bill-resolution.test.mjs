@@ -213,7 +213,8 @@ test('every payment method gets only the evidence the ledger proves', () => {
   // M-Pesa: the server flag, a provider transaction id, or a paid STK result for the code.
   assert.equal(evidence({ method: 'mpesa', reference: 'MP00000001', verified: true }), 'confirmed');
   assert.equal(evidence({ method: 'mpesa', reference: 'MP00000002', providerTransactionId: 'MP00000002' }), 'confirmed');
-  assert.equal(evidence({ method: 'mpesa', reference: 'MP00000003' }, [{ id: 'a', tenantId: T, status: 'paid', receipt: 'MP00000003' }]), 'confirmed');
+  assert.equal(evidence({ method: 'mpesa', reference: 'MP00000003' }, [{ id: 'a', tenantId: T, status: 'paid', receipt: 'MP00000003', amountMinor: 50000 }]), 'confirmed');
+  assert.equal(evidence({ method: 'mpesa', reference: 'MP00000003' }, [{ id: 'a', tenantId: T, status: 'paid', receipt: 'MP00000003' }]), 'recorded', 'a paid result with no amount proves nothing about the amount');
   assert.equal(evidence({ method: 'mpesa', reference: 'MP00000004' }), 'recorded', 'no flag and no provider evidence');
   assert.equal(evidence({ method: 'mpesa', reference: 'MP00000005', verified: false, providerTransactionId: 'MP00000005' }), 'recorded');
   // Cash is counted in, unless the server said otherwise.

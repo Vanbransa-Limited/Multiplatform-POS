@@ -1,5 +1,5 @@
 /** Reconcile receipts independently of whether checkout created a sale. All sums use minor units. */
-import { EVIDENCE_LABEL, combinedEvidence, ledgerEvidence } from './payment-evidence.js';
+import { EVIDENCE_LABEL, combinedEvidence, ledgerEvidence, paidStkAmounts, paymentCode, paymentMethodKey, recordedCodeTotals, stkAmountCheck } from './payment-evidence.js';
 
 export function timestamp(value) {
   if (typeof value?.toMillis === 'function') return value.toMillis();
@@ -126,7 +126,10 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   const sales = allSales.filter(s => methodOf(s.status) === 'COMPLETED' && inRange(s.sold_at || s.created_at)).filter(mine);
   const selectedSales = new Set(sales.map(s => s.id));
   // Codes Safaricom itself reported as paid: provider proof for a matching ledger row.
-  const confirmedCodes = new Set(attempts.filter(a => a.tenantId === tenantId && methodOf(a.status) === 'PAID' && a.receipt).map(a => refKey(a.receipt)));
+  // A paid STK result confirms a code only when its amount equals what was recorded for it.
+  const stkAmounts = paidStkAmounts(attempts.filter(a => a.tenantId === tenantId));
+  const codeTotals = recordedCodeTotals(serverPayments.filter(p => p.tenantId === tenantId));
+  const stkCheckOf = p => (paymentMethodKey(p.method) === 'mpesa' ? stkAmountCheck(paymentCode(p), codeTotals.get(p), stkAmounts) : 'none');
   const ledger = serverPayments.filter(p => p.tenantId === tenantId).map(p => ({
     id: p.id, sale_id: p.saleId, customer_order_id: p.customerOrderId, proforma_id: p.proformaId,
     method: methodOf(p.method), amount: (p.amountMinor || 0) / 100,
@@ -147,7 +150,10 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
     // Only a provider confirmation proves money arrived. A typed bank or card
     // reference is a member of staff asserting it did, and says so. The same
     // rule as Bill Resolution and receipts; display only, never a total.
-    ...withEvidence(ledgerEvidence(p, confirmedCodes)),
+    ...withEvidence(ledgerEvidence(p, stkCheckOf(p))),
+    stk_check: stkCheckOf(p),
+    recorded_amount_minor: codeTotals.get(p) ?? null,
+    provider_amount_minor: stkAmounts.get(paymentCode(p)) ?? null,
   }));
   const serverPaymentIds = new Set(ledger.map(p => p.id));
   // Settlements this till holds and the business does not. Gathered, reported,
@@ -303,10 +309,16 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
       if (existing) {
         // Provider confirmation supplies payment time and attribution even when the invoice is older.
         existing.received_at = date || existing.received_at;
-        existing.amount = row.amount;
         existing.staff_id ||= row.staff_id;
         existing.phone = row.phone;
-        Object.assign(existing, withEvidence('confirmed'));
+        if (existing.stk_check === 'match') {
+          // Same amount Safaricom confirmed: the provider's figure stands, as before.
+          existing.amount = row.amount;
+          Object.assign(existing, withEvidence('confirmed'));
+        } else if (existing.stk_check === 'mismatch') {
+          // Never silently swapped: the recorded amount stays, both are shown, and it is not confirmed.
+          existing.amount_mismatch = true;
+        }
         existing.unapplied = (existing.allocated_sale_ids || [existing.sale_id]).some(id => outstandingSaleIds.has(id));
         continue;
       }
@@ -522,6 +534,10 @@ const withEvidence = evidence => ({ evidence, verified: evidence !== 'recorded' 
  */
 export function paymentAttemptLabel(row) {
   if (row.receiptConflict) return 'RECEIPT ALREADY RECORDED — REVIEW';
+  if (row.amount_mismatch) {
+    const kes = minor => `KES ${(minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return `${EVIDENCE_LABEL[row.evidence] || EVIDENCE_LABEL.recorded} — AMOUNT MISMATCH: RECORDED ${kes(row.recorded_amount_minor)}, M-PESA CONFIRMED ${kes(row.provider_amount_minor)} — REVIEW`;
+  }
   if (row.status === 'UNCONFIRMED') {
     return ['AMBIGUOUS', 'VERIFICATION_PENDING'].includes(row.attempt_status) ? 'PENDING VERIFICATION' : 'NO CONFIRMATION — PROMPT ONLY';
   }

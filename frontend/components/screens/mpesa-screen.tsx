@@ -33,6 +33,7 @@ type Row = {
   customer_order_id?: string;
   customer_name?: string;
   verified?: boolean;
+  evidence?: "confirmed" | "cash" | "recorded";
   linked?: boolean;
   /** Money received whose sale is still queued on the till that took it. */
   unsynced?: boolean;
@@ -318,8 +319,9 @@ export function MpesaScreen() {
               ) : (
                 view.rows.map((row) => {
                   const status = row.status || "SUCCESS";
-                  const isSuccess = status === "SUCCESS";
-                  const isPending = status === "PENDING" || status === 'UNCONFIRMED' || status === 'REVIEW';
+                  // Money counted as received but not provider-confirmed is amber, never green.
+                  const isSuccess = status === "SUCCESS" && row.evidence !== "recorded";
+                  const isPending = status === "PENDING" || status === 'UNCONFIRMED' || status === 'REVIEW' || (status === "SUCCESS" && !isSuccess);
                   return (
                     <tr key={row.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
                       <td style={{ ...CELL, color: "var(--text-muted)" }}>{formatDate(row.received_at)}</td>

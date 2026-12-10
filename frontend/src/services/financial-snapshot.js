@@ -1,4 +1,6 @@
 /** Reconcile receipts independently of whether checkout created a sale. All sums use minor units. */
+import { EVIDENCE_LABEL, combinedEvidence, ledgerEvidence, paidStkAmounts, paymentCode, paymentMethodKey, recordedCodeTotals, stkAmountCheck } from './payment-evidence.js';
+
 export function timestamp(value) {
   if (typeof value?.toMillis === 'function') return value.toMillis();
   if (typeof value?.toDate === 'function') return value.toDate().getTime();
@@ -123,6 +125,11 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   };
   const sales = allSales.filter(s => methodOf(s.status) === 'COMPLETED' && inRange(s.sold_at || s.created_at)).filter(mine);
   const selectedSales = new Set(sales.map(s => s.id));
+  // Codes Safaricom itself reported as paid: provider proof for a matching ledger row.
+  // A paid STK result confirms a code only when its amount equals what was recorded for it.
+  const stkAmounts = paidStkAmounts(attempts.filter(a => a.tenantId === tenantId));
+  const codeTotals = recordedCodeTotals(serverPayments.filter(p => p.tenantId === tenantId));
+  const stkCheckOf = p => (paymentMethodKey(p.method) === 'mpesa' ? stkAmountCheck(paymentCode(p), codeTotals.get(p), stkAmounts) : 'none');
   const ledger = serverPayments.filter(p => p.tenantId === tenantId).map(p => ({
     id: p.id, sale_id: p.saleId, customer_order_id: p.customerOrderId, proforma_id: p.proformaId,
     method: methodOf(p.method), amount: (p.amountMinor || 0) / 100,
@@ -141,8 +148,12 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
     order_reference: invoices.get(p.proformaId)?.invoice?.number || orders.get(p.customerOrderId)?.ref || '',
     customer_name: invoices.get(p.proformaId)?.invoice?.client?.name || orders.get(p.customerOrderId)?.customerName || '',
     // Only a provider confirmation proves money arrived. A typed bank or card
-    // reference is a member of staff asserting it did, and says so.
-    verified: p.verified !== false,
+    // reference is a member of staff asserting it did, and says so. The same
+    // rule as Bill Resolution and receipts; display only, never a total.
+    ...withEvidence(ledgerEvidence(p, stkCheckOf(p))),
+    stk_check: stkCheckOf(p),
+    recorded_amount_minor: codeTotals.get(p) ?? null,
+    provider_amount_minor: stkAmounts.get(paymentCode(p)) ?? null,
   }));
   const serverPaymentIds = new Set(ledger.map(p => p.id));
   // Settlements this till holds and the business does not. Gathered, reported,
@@ -233,7 +244,7 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
         previous.allocated_sale_ids.push(payment.sale_id);
         previous.allocated_payment_ids.push(payment.id);
         previous.invoice_no = [...new Set([...String(previous.invoice_no || '').split(' / '), saleMap.get(payment.sale_id)?.invoice_no].filter(Boolean))].join(' / ');
-        previous.verified = previous.verified && payment.verified;
+        Object.assign(previous, withEvidence(combinedEvidence(previous.evidence, payment.evidence)));
       }
       continue;
     }
@@ -252,7 +263,7 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   }
   const otherAttempts = ledger.filter(payment => payment.status === 'RECEIPT_CONFLICT' && inRange(payment.received_at) && mine(payment))
     .map(payment => ({ ...payment, invoice_no: saleMap.get(payment.sale_id)?.invoice_no,
-      linked: Boolean(saleMap.has(payment.sale_id)), status: 'REVIEW', receiptConflict: true, verified: false }));
+      linked: Boolean(saleMap.has(payment.sale_id)), status: 'REVIEW', receiptConflict: true, ...withEvidence('recorded') }));
   const outstandingSaleIds = new Set(ledger.filter(row => credit(row.method) && !row.settled_at && row.amount > 0).map(row => row.sale_id));
   for (const attempt of attempts.filter(a => a.tenantId === tenantId)) {
     const status = methodOf(attempt.status);
@@ -288,7 +299,9 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
         || (Boolean(attempt.customerOrderId) && methodOf(orders.get(attempt.customerOrderId)?.paymentStatus) !== 'PAID')),
       held_on_till: hasHeldOrder,
       customer_name: orders.get(attempt.customerOrderId)?.customerName || '',
-      verified: true,
+      // The attempt is Safaricom's own record: its PAID result is provider proof.
+      ...(status === 'PAID' ? withEvidence('confirmed') : {}),
+      attempt_status: status,
       status: status === 'PAID' ? 'SUCCESS' : ['FAILED', 'CANCELLED', 'EXPIRED'].includes(status) ? 'FAILED' : unconfirmed ? 'UNCONFIRMED' : 'PENDING' };
     if (status === 'PAID') {
       const key = attempt.receipt ? `mpesa:${refKey(attempt.receipt)}` : `attempt:${attempt.id}`;
@@ -296,10 +309,16 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
       if (existing) {
         // Provider confirmation supplies payment time and attribution even when the invoice is older.
         existing.received_at = date || existing.received_at;
-        existing.amount = row.amount;
         existing.staff_id ||= row.staff_id;
         existing.phone = row.phone;
-        existing.verified = true;
+        if (existing.stk_check === 'match') {
+          // Same amount Safaricom confirmed: the provider's figure stands, as before.
+          existing.amount = row.amount;
+          Object.assign(existing, withEvidence('confirmed'));
+        } else if (existing.stk_check === 'mismatch') {
+          // Never silently swapped: the recorded amount stays, both are shown, and it is not confirmed.
+          existing.amount_mismatch = true;
+        }
         existing.unapplied = (existing.allocated_sale_ids || [existing.sale_id]).some(id => outstandingSaleIds.has(id));
         continue;
       }
@@ -505,11 +524,26 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   };
 }
 
+const withEvidence = evidence => ({ evidence, verified: evidence !== 'recorded' });
+
+/**
+ * What the Transactions table and the M-Pesa viewer say about a row. Display
+ * only: `status` stays the value every count and total reads. Received money
+ * is labelled by what the ledger proves (payment-evidence.js), so a missing
+ * flag never reads as a confirmation and card or bank never reads as SUCCESS.
+ */
 export function paymentAttemptLabel(row) {
   if (row.receiptConflict) return 'RECEIPT ALREADY RECORDED — REVIEW';
-  if (row.status === 'UNCONFIRMED') return 'NO CONFIRMATION — PROMPT ONLY';
+  if (row.amount_mismatch) {
+    const kes = minor => `KES ${(minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return `${EVIDENCE_LABEL[row.evidence] || EVIDENCE_LABEL.recorded} — AMOUNT MISMATCH: RECORDED ${kes(row.recorded_amount_minor)}, M-PESA CONFIRMED ${kes(row.provider_amount_minor)} — REVIEW`;
+  }
+  if (row.status === 'UNCONFIRMED') {
+    return ['AMBIGUOUS', 'VERIFICATION_PENDING'].includes(row.attempt_status) ? 'PENDING VERIFICATION' : 'NO CONFIRMATION — PROMPT ONLY';
+  }
   if (row.status === 'PENDING') return 'PROMPT PENDING';
-  return row.status || 'SUCCESS';
+  if ((row.status || 'SUCCESS') === 'SUCCESS') return EVIDENCE_LABEL[row.evidence] || EVIDENCE_LABEL.recorded;
+  return row.status;
 }
 
 export function financialAnswer(m, question = 'summary') {
@@ -523,7 +557,7 @@ export function financialAnswer(m, question = 'summary') {
     : m.session === 'night' ? ' NIGHT session only (money taken this morning and afternoon is excluded).'
       : ' Full trading day.';
   const missed = m.outsideCount
-    ? ` ${m.outsideCount} confirmed payment(s) worth ${fmt(m.outsideTotal)} fall outside this window — widen the dates or choose Full day to see them.`
+    ? ` ${m.outsideCount} recorded payment(s) worth ${fmt(m.outsideTotal)} fall outside this window — widen the dates or choose Full day to see them.`
     : '';
   // Stated before the figures, not after: it changes how they should be read.
   const held = m.heldCount
@@ -531,7 +565,7 @@ export function financialAnswer(m, question = 'summary') {
     : '';
   const review = m.receiptReviewCount ? ` ${m.receiptReviewCount} receipt conflict(s) require review and are excluded from money received.` : '';
   const coverage = `${m.dataSource || ''} Period: ${m.startStr} to ${m.endStr}.${when}${who}${held}${stray}${missed}${review}`;
-  const summary = `${m.paymentCount} confirmed payments received: ${fmt(m.collected)}. Cash: ${fmt(m.cash)}; M-Pesa: ${fmt(m.mpesa)}; Airtel Money: ${fmt(m.airtel ?? 0)}; bank transfer: ${fmt(m.bank ?? 0)}; card/other: ${fmt(m.other)}. ${m.count} completed sales: ${fmt(m.net)}. Payments received and sales booked are different totals.`;
+  const summary = `${m.paymentCount} payments recorded as received: ${fmt(m.collected)}. Cash: ${fmt(m.cash)}; M-Pesa: ${fmt(m.mpesa)}; Airtel Money: ${fmt(m.airtel ?? 0)}; bank transfer: ${fmt(m.bank ?? 0)}; card/other: ${fmt(m.other)}. ${m.count} completed sales: ${fmt(m.net)}. Payments received and sales booked are different totals.`;
   if (/proforma|profoma/i.test(question)) return `${coverage}\nProforma invoices are kept in their standalone register and locked on issue. Outstanding across all invoice dates: ${fmt(m.proformaOutstanding || 0)}. Proforma payments received in this period: ${fmt(m.proformaReceived || 0)}, already included in total received and the relevant payment method. Issuing an invoice does not add to sales or money received.\n${summary}`;
   const reconciliation = `${fmt(m.unmatched)} received without a matching sale/order record. Failed/cancelled attempts: ${fmt(m.failed)}; ${m.pendingCount || 0} unpaid order(s): ${fmt(m.pending)} unreceived. Neither failed attempts nor unpaid orders are counted as collected money.`;
   if (/discount/i.test(question)) return `${coverage}\nRecorded sales discounts: ${fmt(m.discounts)} on gross sales of ${fmt(m.gross)}.`;

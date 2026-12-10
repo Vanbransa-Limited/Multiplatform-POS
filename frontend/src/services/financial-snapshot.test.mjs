@@ -14,7 +14,43 @@ test('old unresolved prompts remain audit events and never become unpaid invoice
   assert.equal(report.collected, 0);
   assert.equal(report.unpaidOrders.length, 0);
   assert.equal(report.unconfirmedAttemptCount, 3);
-  for (const row of report.transactions) assert.equal(paymentAttemptLabel(row), 'NO CONFIRMATION — PROMPT ONLY');
+  const labels = Object.fromEntries(report.transactions.map(row => [row.id, paymentAttemptLabel(row)]));
+  assert.deepEqual(labels, { ambiguous: 'PENDING VERIFICATION', verification_pending: 'PENDING VERIFICATION', pending: 'NO CONFIRMATION — PROMPT ONLY' });
+});
+
+test('receipt labels separate provider-confirmed money from staff-entered codes without changing totals', () => {
+  const sale = id => ({ id, tenantId: 'tenant', status: 'completed', invoiceNumber: `INV-${id}`, soldAt: date, totalMinor: 50000 });
+  const pay = (id, extra) => ({ id, tenantId: 'tenant', saleId: id, method: 'mpesa', reference: `REF${id}`, amountMinor: 50000, paidAt: date, ...extra });
+  const report = snapshot({ serverSales: ['a', 'b', 'c', 'd'].map(sale),
+    serverPayments: [pay('a', { verified: true }), pay('b', { verified: false }), pay('c', {}), pay('d', { method: 'cash', reference: '' })],
+    attempts: [attempt('FAILEDREF', 50000, 'failed')] });
+  const label = id => paymentAttemptLabel(report.transactions.find(row => row.id === id));
+  assert.equal(label('a'), 'CONFIRMED');
+  assert.equal(label('b'), 'RECORDED — UNVERIFIED');
+  assert.equal(label('c'), 'RECORDED — UNVERIFIED', 'a missing flag is never a provider confirmation');
+  assert.equal(label('d'), 'RECEIVED (CASH)', 'cash carries no provider flag');
+  assert.equal(label('FAILEDREF'), 'FAILED');
+  // Display only: the unverified receipt is still counted exactly as before.
+  assert.equal(report.collected, 2000);
+  assert.equal(report.paymentCount, 4);
+  assert.equal(report.failed, 500);
+  assert.equal(report.transactions.find(row => row.id === 'b').status, 'SUCCESS');
+});
+
+test('a paid STK confirmation upgrades a typed code to CONFIRMED', () => {
+  const report = snapshot({ serverSales: [{ id: 's', tenantId: 'tenant', status: 'completed', invoiceNumber: 'INV-S', soldAt: date, totalMinor: 50000 }],
+    serverPayments: [{ id: 'p', tenantId: 'tenant', saleId: 's', method: 'mpesa', reference: 'CODE123456', amountMinor: 50000, paidAt: date, verified: false }],
+    attempts: [attempt('CODE123456', 50000, 'paid', { settlementSaleIds: ['s'] })] });
+  assert.equal(report.paymentCount, 1);
+  assert.equal(paymentAttemptLabel(report.transactions[0]), 'CONFIRMED');
+});
+
+test('a received row without evidence never reads as confirmed or SUCCESS', () => {
+  assert.equal(paymentAttemptLabel({ status: 'SUCCESS' }), 'RECORDED — UNVERIFIED');
+  assert.equal(paymentAttemptLabel({ status: 'SUCCESS', verified: true }), 'RECORDED — UNVERIFIED', 'only evidence decides');
+  assert.equal(paymentAttemptLabel({ status: 'SUCCESS', evidence: 'confirmed' }), 'CONFIRMED');
+  assert.equal(paymentAttemptLabel({ status: 'SUCCESS', evidence: 'cash' }), 'RECEIVED (CASH)');
+  assert.equal(paymentAttemptLabel({ status: 'FAILED' }), 'FAILED');
 });
 
 test('conflicting offline receipts are visible for review and never add another received payment', () => {
@@ -355,7 +391,7 @@ test('a session filter never hides money silently: what it excludes is counted a
 
   const answer = financialAnswer({ ...night, startStr: '2026-09-12', endStr: '2026-09-12' });
   assert.match(answer, /NIGHT session only/);
-  assert.match(answer, /1 confirmed payment\(s\) worth KES 100\.00 fall outside this window/);
+  assert.match(answer, /1 recorded payment\(s\) worth KES 100\.00 fall outside this window/);
 
   const morning = financialSnapshot({ tenantId: 'tenant', ...span, ...data, session: 'morning' });
   assert.equal(morning.bank, 100);
@@ -588,4 +624,46 @@ test('Airtel Money has its own total, is never counted as M-Pesa, bank or card, 
   assert.equal(report.cash, 100);
   assert.equal(report.collected, 1000);
   assert.match(financialAnswer(report, 'summary'), /Airtel Money: /);
+});
+
+// Every method, every kind of evidence, read the same way by Financials and Bill Resolution.
+test('Transactions and Bill Resolution give every payment method the same evidence', async () => {
+  const { resolveBills } = await import('./bill-resolution.js');
+  const { EVIDENCE_LABEL } = await import('./payment-evidence.js');
+  const cases = [];
+  const add = (method, extra, want, attempts = []) => cases.push({ method, extra, want, attempts });
+  for (const method of ['mpesa', 'MPESA', 'M-Pesa']) add(method, {}, 'recorded');
+  add('mpesa', { verified: true }, 'confirmed');
+  add('mpesa', { verified: false }, 'recorded');
+  add('mpesa', { providerTransactionId: 'CASEPTX001' }, 'confirmed');
+  add('mpesa', { verified: false, providerTransactionId: 'CASEPTX002' }, 'recorded');
+  add('mpesa', { verified: false }, 'confirmed', [{ status: 'paid', receipt: 'CASE-STK' }]);
+  add('mpesa', {}, 'recorded', [{ status: 'failed', receipt: 'CASE-STK' }]);
+  for (const method of ['cash', 'CASH']) { add(method, {}, 'cash'); add(method, { verified: true }, 'cash'); add(method, { verified: false }, 'recorded'); }
+  for (const method of ['card', 'CARD', 'bank_transfer', 'BANK TRANSFER']) {
+    for (const verified of [undefined, false, true]) add(method, verified === undefined ? {} : { verified }, 'recorded');
+  }
+  for (const method of ['airtel', 'AIRTEL_MONEY']) { add(method, {}, 'recorded'); add(method, { verified: false }, 'recorded'); add(method, { verified: true }, 'confirmed'); }
+  cases.forEach((c, i) => {
+    const id = `m${i}`;
+    const sale = { id, tenantId: 'tenant', status: 'completed', invoiceNumber: `INV-${id}`, soldAt: date, totalMinor: 50000 };
+    const payment = { id: `p${i}`, tenantId: 'tenant', saleId: id, method: c.method, reference: 'CASE-STK', amountMinor: 50000, paidAt: date, ...c.extra };
+    const attempts = c.attempts.map((a, j) => ({ id: `a${i}-${j}`, tenantId: 'tenant', amountMinor: 50000, requestedAt: date, completedAt: date, ...a }));
+    const report = snapshot({ serverSales: [sale], serverPayments: [payment], attempts });
+    const row = report.transactions.find(r => r.id === payment.id) || report.transactions.find(r => r.status === 'SUCCESS');
+    const bill = resolveBills({ tenantId: 'tenant', sales: [sale], payments: [payment], attempts, nowMs: Date.parse(date) + 60000 })[0];
+    const what = `${c.method} ${JSON.stringify(c.extra)}${c.attempts.length ? ' + STK ' + c.attempts[0].status : ''}`;
+    assert.equal(bill.paid[0].evidence, c.want, `Bill Resolution: ${what}`);
+    assert.equal(paymentAttemptLabel(row), EVIDENCE_LABEL[c.want], `Transactions: ${what}`);
+    assert.equal(report.collected, 500, `totals unchanged: ${what}`);
+  });
+});
+
+test('pending, failed and review rows keep their own labels', () => {
+  const report = snapshot({ nowMs: Date.parse(date) + 60000, attempts: [attempt('P1', 50000, 'pending'), attempt('F1', 50000, 'failed'), attempt('A1', 50000, 'ambiguous')] });
+  const label = id => paymentAttemptLabel(report.transactions.find(row => row.id === id));
+  assert.equal(label('P1'), 'PROMPT PENDING');
+  assert.equal(label('F1'), 'FAILED');
+  assert.equal(label('A1'), 'PENDING VERIFICATION');
+  for (const id of ['P1', 'F1', 'A1']) assert.notEqual(report.transactions.find(row => row.id === id).verified, false, 'a prompt is not flagged unverified');
 });

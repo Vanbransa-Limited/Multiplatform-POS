@@ -2,7 +2,7 @@ import { db } from '../db/schema.js';
 import { createMobileFilters } from './mobile-filters.js';
 import { showNotification, state } from '../context.js';
 import { BillResolutionPanel } from './bill-resolution.js';
-import { loadFinancialSnapshot, loadBillReviews } from '../services/financial-data.js';
+import { loadFinancialSnapshot, loadBillReviews, loadSaleLines } from '../services/financial-data.js';
 import { callFunction } from '../services/firebase.js';
 import { pullStaff } from '../services/staff.js';
 import { financialAnswer, timestamp, paymentAttemptLabel } from '../services/financial-snapshot.js';
@@ -28,15 +28,21 @@ export class FinanceView {
     this.bindEvents();
     this.proformaRegister = new ProformaRegister(this.container.querySelector('#fin-proformas'), { onPaid: () => this.loadMetrics() });
     void this.proformaRegister.load();
+    const receiptLink = new URLSearchParams(globalThis.location?.search || '').get('receipt');
     this.billResolution = new BillResolutionPanel(this.container.querySelector('#fin-resolve'), {
       records: () => this.currentMetrics?.records,
       refresh: () => this.loadMetrics(),
       staffName: id => (this.staffNameResolver ? this.staffNameResolver({ staff_id: id }) : id || 'Staff'),
-      business: () => ({ name: state.currentTenant?.trading_name || '', branch: state.currentBranch?.name || '',
+      business: async branchId => ({ name: state.currentTenant?.trading_name || '',
+        branch: (branchId && (await db.branches.get(branchId).catch(() => null))?.name) || state.currentBranch?.name || '',
         kraPin: state.currentTenant?.kra_pin || '', phone: state.currentTenant?.phone || '' }),
       loadReviews: loadBillReviews,
       submitReview: payload => callFunction('recordBillReview', payload),
+      loadLines: loadSaleLines,
+      // Orders links here with ?receipt=INV-… (or an empty value for a consolidated receipt).
+      query: receiptLink || '',
     });
+    if (receiptLink !== null) this.applyFinTab('resolve');
     this.hoursReady = pullTradingHours().then(hours => {
       if (!this.disposed) this.hours = hours;
     }).catch(() => {});

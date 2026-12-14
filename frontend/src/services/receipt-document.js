@@ -12,6 +12,8 @@
  *   issuedAt?: ISO time; customer?: { name?, phone?, verified: true }
  *   invoices: [{ invoiceNumber, totalMinor, description? }]
  *   payments: [{ reference, method, amountMinor, paidAt?, verified, allocations: [{ invoiceNumber, amountMinor }] }]
+ *   items?: [{ name, qty, amountMinor }] (recorded order lines, already aggregated); group?: event or grouping label;
+ *   period?: { from, to } ISO times of the first and last invoice
  */
 import { escapeHtml as e } from './print-receipt.js';
 import { paymentEvidence, EVIDENCE_LABEL } from './payment-evidence.js';
@@ -85,15 +87,24 @@ export function buildReceipt(input) {
   }
   const sum = (list, key) => list.reduce((t, x) => t + x[key], 0);
   const customer = input.customer?.verified === true ? { name: input.customer.name?.trim() || '', phone: maskPhone(input.customer.phone) } : null;
+  // Several fully paid invoices are one consolidated receipt however many payments settled them.
   const title = kind === 'payment_request' ? 'PAYMENT REQUEST — NOT A RECEIPT'
-    : rows.length > 1 || sum(lines, 'outstandingMinor') > 0 ? 'PAYMENT STATEMENT'
-      : lines.length > 1 ? 'CONSOLIDATED PAYMENT RECEIPT' : 'PAYMENT RECEIPT';
+    : sum(lines, 'outstandingMinor') > 0 ? 'PAYMENT STATEMENT'
+      : lines.length > 1 ? 'CONSOLIDATED PAYMENT RECEIPT' : rows.length > 1 ? 'PAYMENT STATEMENT' : 'PAYMENT RECEIPT';
+  const items = (Array.isArray(input.items) ? input.items : []).map((item, i) => ({ name: text(item?.name, `Item ${i + 1} name`, 200),
+    qty: Number.isFinite(item.qty) && item.qty > 0 ? item.qty : fail(`Item ${i + 1} quantity must be positive`),
+    amountMinor: Number.isSafeInteger(item.amountMinor) && item.amountMinor >= 0 ? item.amountMinor : fail(`Item ${i + 1} amount must be whole cents`) }));
+  const byMethod = new Map();
+  for (const p of rows) byMethod.set(p.methodLabel, (byMethod.get(p.methodLabel) || 0) + p.amountMinor);
   return { kind, title, business, customer, issuedAt: when(input.issuedAt, 'Issue time') || new Date(),
     number: documentNumber(kind, lines, rows),
-    invoices: lines, payments: rows,
+    group: typeof input.group === 'string' ? input.group.trim().slice(0, 80) : '',
+    period: input.period ? { from: when(input.period.from, 'Period start'), to: when(input.period.to, 'Period end') } : null,
+    invoices: lines, payments: rows, items, methods: [...byMethod],
     totals: { invoicedMinor: sum(lines, 'totalMinor'), allocatedMinor: sum(lines, 'allocatedMinor'), outstandingMinor: sum(lines, 'outstandingMinor'),
       confirmedMinor: sum(rows.filter(p => p.evidence === 'confirmed'), 'amountMinor'), cashMinor: sum(rows.filter(p => p.evidence === 'cash'), 'amountMinor'),
-      verifiedMinor: sum(rows.filter(p => p.verified), 'amountMinor'), unverifiedMinor: sum(rows.filter(p => !p.verified), 'amountMinor') } };
+      verifiedMinor: sum(rows.filter(p => p.verified), 'amountMinor'), unverifiedMinor: sum(rows.filter(p => !p.verified), 'amountMinor') },
+    itemsMinor: sum(items, 'amountMinor') };
 }
 
 /** A provider code names the payment; otherwise the first invoice does. Never an internal id or a made-up label. */
@@ -115,6 +126,7 @@ export function money(minor) {
   return `${sign}KES ${Math.trunc(abs / 100).toLocaleString('en-KE')}.${String(abs % 100).padStart(2, '0')}`;
 }
 
+const day = date => date.toLocaleDateString('en-KE', { timeZone: TZ, dateStyle: 'medium' });
 const stamp = date => (date ? date.toLocaleString('en-KE', { timeZone: TZ, dateStyle: 'medium', timeStyle: 'short' }) + ' EAT' : 'Not recorded');
 
 export function renderReceiptDocument(input) {
@@ -142,6 +154,7 @@ export function renderReceiptDocument(input) {
   th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #ddd; vertical-align: top; }
   th { font-size: 12px; text-transform: uppercase; color: #555; } td.n, th.n { text-align: right; white-space: nowrap; }
   .ok { color: #11663a; font-weight: 700; } .warn { color: #8a5a00; font-weight: 700; }
+  tr { break-inside: avoid; } thead { display: table-header-group; }
   .totals td { border: 0; padding: 4px 6px; } .totals .grand td { font-size: 18px; font-weight: 800; border-top: 2px solid #1a1a1a; }
   footer { margin-top: 18px; font-size: 12px; color: #555; border-top: 1px solid #ddd; padding-top: 8px; }
 </style></head><body><div class="doc">
@@ -152,12 +165,18 @@ export function renderReceiptDocument(input) {
   ${r.business.phone ? `<div class="muted">Tel: ${e(r.business.phone)}</div>` : ''}
   <h2>${e(r.title)}</h2>
   <div class="meta"><span><b>No:</b> ${e(r.number)}</span><span><b>Issued:</b> ${e(stamp(r.issuedAt))}</span>
-  ${r.customer?.name ? `<span><b>Customer:</b> ${e(r.customer.name)}</span>` : ''}${r.customer?.phone ? `<span><b>Phone:</b> ${e(r.customer.phone)}</span>` : ''}</div>
+  ${r.customer?.name ? `<span><b>Customer:</b> ${e(r.customer.name)}</span>` : ''}${r.customer?.phone ? `<span><b>Phone:</b> ${e(r.customer.phone)}</span>` : ''}
+  ${r.group ? `<span><b>For:</b> ${e(r.group)}</span>` : ''}${r.period?.from && r.period?.to ? `<span><b>Period:</b> ${e(day(r.period.from))}${day(r.period.from) === day(r.period.to) ? '' : ` – ${e(day(r.period.to))}`}</span>` : ''}
+  <span><b>Orders:</b> ${r.invoices.length}</span></div>
 </header>
 ${banner}${owed}
 <table><thead><tr><th>Invoice</th><th class="n">Invoice amount</th>${request ? '' : '<th class="n">Paid</th>'}<th class="n">Outstanding</th></tr></thead><tbody>
 ${r.invoices.map(i => `<tr><td>${e(i.invoiceNumber)}${i.description ? `<div class="muted">${e(i.description)}</div>` : ''}</td><td class="n">${money(i.totalMinor)}</td>${request ? '' : `<td class="n">${money(i.allocatedMinor)}</td>`}<td class="n">${money(i.outstandingMinor)}</td></tr>`).join('')}
 </tbody></table>
+${r.items.length ? `<table><thead><tr><th>Item</th><th class="n">Total quantity</th><th class="n">Total amount</th></tr></thead><tbody>
+${r.items.map(i => `<tr><td>${e(i.name)}</td><td class="n">${e(i.qty.toLocaleString('en-KE'))}</td><td class="n">${money(i.amountMinor)}</td></tr>`).join('')}
+<tr><td><b>Items total</b>${r.itemsMinor !== r.totals.invoicedMinor ? `<div class="muted">Bill-level charges or discounts make the invoiced total ${money(r.totals.invoicedMinor)}.</div>` : ''}</td><td></td><td class="n"><b>${money(r.itemsMinor)}</b></td></tr>
+</tbody></table>` : ''}
 ${request ? '' : `<table><thead><tr><th>Payment reference</th><th>Method / status</th><th>Paid at</th><th class="n">Amount</th></tr></thead><tbody>
 ${r.payments.map(p => `<tr><td><b>${e(p.reference)}</b><div class="muted">${e(p.invoiceNumbers.join(', '))}</div></td><td>${e(p.methodLabel)}<div>${status(p)}</div></td><td>${e(stamp(p.paidAt))}</td><td class="n">${money(p.amountMinor)}</td></tr>`).join('')}
 </tbody></table>`}
@@ -167,9 +186,10 @@ ${request ? `<tr class="grand"><td>Amount due</td><td class="n">${money(r.totals
 ${r.totals.confirmedMinor ? `<tr><td>Received — confirmed by provider</td><td class="n">${money(r.totals.confirmedMinor)}</td></tr>` : ''}
 ${r.totals.cashMinor ? `<tr><td>Received — cash</td><td class="n">${money(r.totals.cashMinor)}</td></tr>` : ''}
 ${r.totals.unverifiedMinor ? `<tr><td>Recorded — unverified</td><td class="n">${money(r.totals.unverifiedMinor)}</td></tr>` : ''}
+${r.methods.length > 1 ? r.methods.map(([label, minor]) => `<tr><td class="muted">By ${e(label)}</td><td class="n muted">${money(minor)}</td></tr>`).join('') : ''}
 <tr class="grand"><td>${r.totals.unverifiedMinor ? 'Total recorded' : 'Total paid'}</td><td class="n">${money(r.totals.verifiedMinor + r.totals.unverifiedMinor)}</td></tr>
 ${r.totals.outstandingMinor ? `<tr><td><b>Balance outstanding</b></td><td class="n"><b>${money(r.totals.outstandingMinor)}</b></td></tr>` : ''}`}
 </tbody></table>
-<footer>Soft copy issued from the business's payment records. ${request ? 'This is a request for payment, not proof of payment.' : 'This is not a KRA ETR tax invoice.'} Amounts in Kenya Shillings.</footer>
+<footer>Soft copy issued from the business's payment records. ${r.title === 'CONSOLIDATED PAYMENT RECEIPT' ? 'A consolidated receipt for the orders listed, not an individual fiscal invoice. ' : ''}${request ? 'This is a request for payment, not proof of payment.' : 'This is not a KRA ETR tax invoice.'} Amounts in Kenya Shillings.</footer>
 </div></body></html>`;
 }

@@ -481,7 +481,8 @@ function renderSharedCard(order, images, tab, placed) {
   </article>`;
 }
 
-export function renderOrderCard(order, images) {
+/** `receiptLinks`: the viewer may open Finance's Receipt Centre (owner or manager). */
+export function renderOrderCard(order, images, { receiptLinks = false } = {}) {
   const fromTill = order.source === 'pos';
   const closed = ['completed', 'cancelled'].includes(String(order.status));
   const paid = order.paymentStatus === 'paid';
@@ -514,6 +515,7 @@ export function renderOrderCard(order, images) {
       : joinUuid ? `/till?join=${encodeURIComponent(joinUuid)}&ref=${encodeURIComponent(order.ref)}` : '';
   const actions = fromTill
     ? `<button type="button" class="co-print" data-invoice-sale="${escapeHtml(order.id)}">${isConsolidatedTable ? 'Consolidated invoice' : 'View invoice'}</button>
+       ${paid && !voided && receiptLinks && order.ref ? `<a class="sec-btn" href="/finance?receipt=${escapeHtml(encodeURIComponent(order.ref))}" title="A4 payment receipt from the server's payment records" style="padding:6px 12px;font-size:12px;text-decoration:none;">Payment receipt</a>` : ''}
        ${paid || voided || (order.roundIds?.length > 1) ? '' : `<button type="button" class="sec-btn co-void" data-void-sale="${escapeHtml(order.id)}" title="Void a duplicate or mistaken bill (owner or manager)" style="padding:6px 12px;font-size:12px;">Void bill</button>`}
        ${paid || voided ? '' : `<button type="button" class="sec-btn" data-staff-discount="${escapeHtml(order.id)}" title="Add the Staff 20% to a round that went out without it" style="padding:6px 12px;font-size:12px;">Staff 20%</button>`}
        ${paid || voided ? '' : `<button type="button" class="co-pay" data-settle-sale="${escapeHtml(order.id)}">${isConsolidatedTable ? `Pay consolidated bill (${order.roundIds.length})` : 'Pay now'}</button>`}
@@ -560,9 +562,9 @@ export function renderOrderCard(order, images) {
 }
 
 /** The card grid. Rows are already filtered and paged by the caller. */
-export function renderOrderGrid(rows, images) {
+export function renderOrderGrid(rows, images, options) {
   if (!rows.length) return '<p class="co-empty">No orders match this view.</p>';
-  return `<div class="co-grid">${rows.map((order) => renderOrderCard(order, images)).join('')}</div>`;
+  return `<div class="co-grid">${rows.map((order) => renderOrderCard(order, images, options)).join('')}</div>`;
 }
 
 async function mutateLocalQrOrder(orderId, mutator) {

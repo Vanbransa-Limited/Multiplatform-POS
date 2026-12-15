@@ -1,3 +1,8 @@
+import { readWithDeadline } from './read-deadline.js';
+
+/** A stalled history request must release Orders' refresh lock for a retry. */
+export const readSaleQuery = (fb, query) => readWithDeadline(() => fb.firestore.getDocsFromServer(query));
+
 /** Date selection belongs on the server. Read both canonical Timestamps and
  * legacy ISO strings, including records dated only by createdAt. The caller
  * applies soldAt || createdAt precedence after these candidate queries merge.
@@ -11,7 +16,7 @@ export async function readSalesSince(fb, tenantId, since) {
   const stringStart = new Date(start.getTime() - 24 * 60 * 60 * 1000).toISOString();
   const snapshots = await Promise.all(['soldAt', 'createdAt'].flatMap(field => [
     [start, end], [stringStart, end.toISOString()],
-  ].map(([from, to]) => fb.firestore.getDocsFromServer(fb.firestore.query(
+  ].map(([from, to]) => readSaleQuery(fb, fb.firestore.query(
     fb.firestore.collection(fb.dbInstance, 'sales'),
     fb.firestore.where('tenantId', '==', tenantId),
     fb.firestore.where(field, '>=', from),
@@ -31,7 +36,7 @@ export async function readSaleChildren(fb, tenantId, collectionName, saleIds) {
   const ids = [...new Set(saleIds.filter(Boolean))];
   if (ids.length > 120) {
     const selected = new Set(ids);
-    const snapshot = await fb.firestore.getDocsFromServer(fb.firestore.query(
+    const snapshot = await readSaleQuery(fb, fb.firestore.query(
       fb.firestore.collection(fb.dbInstance, collectionName),
       fb.firestore.where('tenantId', '==', tenantId),
     ));
@@ -44,7 +49,7 @@ export async function readSaleChildren(fb, tenantId, collectionName, saleIds) {
   await Promise.all(Array.from({ length: Math.min(4, batches.length) }, async () => {
     while (next < batches.length) {
       const index = next++;
-      const snapshot = await fb.firestore.getDocsFromServer(fb.firestore.query(
+      const snapshot = await readSaleQuery(fb, fb.firestore.query(
         fb.firestore.collection(fb.dbInstance, collectionName),
         fb.firestore.where('tenantId', '==', tenantId),
         fb.firestore.where('saleId', 'in', batches[index]),

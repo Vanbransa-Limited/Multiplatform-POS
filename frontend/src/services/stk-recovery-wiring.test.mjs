@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as recovery from './stk-recovery.js';
 import { toMinor } from './tender.js';
+import { readWithDeadline } from './read-deadline.js';
 
 const read = async file => (await readFile(new URL(file, import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const orders = await read('../ui/orders.js');
@@ -21,6 +22,16 @@ function withStorage(t) {
 function method(source, start, end, name) {
   return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start) + 1)).replace(`async ${name}(`, `async function ${name}(`);
 }
+
+test('a stalled attempt read releases Orders recovery without confirming or querying the provider', async () => {
+  const source = method(orders, '  async readStkAttempt(', '\n  /** Settles one bill', 'readStkAttempt');
+  let queried = 0;
+  const readAttempt = new Function('getFirebase', 'callFunction', 'readWithDeadline', `return ${source};`)(
+    async () => ({ firestore: { doc: () => 'attempt', getDocFromServer: () => new Promise(() => {}) } }),
+    async () => { queried++; }, fn => readWithDeadline(fn, 5));
+  await assert.rejects(readAttempt('attempt'), /timed out/);
+  assert.equal(queried, 0);
+});
 
 function ordersSettleByStk(settleSale, claimTenant = 'tenant') {
   const body = method(orders, '  async settleByStk(', '\n  async openTabEditor(', 'settleByStk');

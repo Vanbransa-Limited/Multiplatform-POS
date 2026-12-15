@@ -3,12 +3,41 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { mergeTabRounds, saleAsOrder, handledBy } from './customer-orders.js';
 import { isNonBillableAdjustment } from './checkout-rounds.js';
+import { readWithDeadline } from './read-deadline.js';
 
 const source = (await readFile(new URL('../ui/orders.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const start = source.indexOf('  async loadPosOrders(');
 const body = source.slice(start, source.indexOf('\n  /** Everything the board', start))
   .replace('async loadPosOrders(', 'async function loadPosOrders(');
-const make = (db, network = {}) => new Function('db', 'mergeTabRounds', 'saleAsOrder', 'handledBy', 'pullOpenOrders', 'pullSales', 'pullStaff', 'DEVICE_ID', 'isNonBillableAdjustment', `${body};return loadPosOrders;`)(db, mergeTabRounds, saleAsOrder, handledBy, network.pullOpenOrders, network.pullSales, async () => {}, 'device', isNonBillableAdjustment);
+const make = (db, network = {}) => new Function('db', 'mergeTabRounds', 'saleAsOrder', 'handledBy', 'pullOpenOrders', 'pullSales', 'pullStaff', 'DEVICE_ID', 'isNonBillableAdjustment', 'readWithDeadline', `${body};return loadPosOrders;`)(db, mergeTabRounds, saleAsOrder, handledBy, network.pullOpenOrders, network.pullSales, async () => {}, 'device', isNonBillableAdjustment, network.deadline || readWithDeadline);
+
+test('a stalled shared snapshot cannot keep a settled invoice unpaid, and the next refresh retries', async () => {
+  let snapshots = 0;
+  let pulls = 0;
+  let ledger = [{ sale_id: 'bill', method: 'CREDIT', amount: 1550 }];
+  const sale = { id: 'bill', sale_uuid: 'bill-key', status: 'COMPLETED', grand_total: 1550 };
+  const read = make({ transaction: async () => [[sale], [], ledger, [], [], [], [], []] }, {
+    pullOpenOrders: () => ++snapshots === 1 ? new Promise(() => {}) : Promise.resolve([]),
+    deadline: fn => readWithDeadline(fn, 5),
+    pullSales: async () => {
+      pulls++;
+      ledger = [{ sale_id: 'bill', method: 'CREDIT', amount: 1550, settled_at: '2026-12-05T17:51:14Z' },
+        { sale_id: 'bill', method: 'MPESA', amount: 1550, reference: 'TESTCODE01' }];
+      return 1;
+    },
+  });
+  const view = { posOrders: [] };
+  await read.call(view, { refresh: false });
+  assert.equal(view.posOrders[0].paymentStatus, 'unpaid');
+  await read.call(view);
+  assert.equal(pulls, 1);
+  assert.equal(view.posOrders[0].paymentStatus, 'paid');
+  assert.match(view.syncWarning, /Running tables from other tills could not refresh/);
+  assert.equal(view.serverPull, null);
+  await read.call(view);
+  assert.equal(snapshots, 2);
+  assert.equal(view.syncWarning, '');
+});
 
 test('a shared snapshot handed over to sales cannot fall between the two cloud reads', async () => {
   const calls = [];

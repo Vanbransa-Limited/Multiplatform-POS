@@ -157,10 +157,10 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
   if (!tenantId) throw new Error('Sign in to read the other tills’ sales.');
 
   const since = new Date(sinceIso || Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
-  const { readSaleChildren, readSalesSince } = await import('./sale-history.js');
+  const { readSaleChildren, readSalesSince, readSaleQuery } = await import('./sale-history.js');
   let sales;
   if (tableSelection) {
-    const snapshot = await fb.firestore.getDocsFromServer(fb.firestore.query(
+    const snapshot = await readSaleQuery(fb, fb.firestore.query(
       fb.firestore.collection(fb.dbInstance, 'sales'),
       fb.firestore.where('tenantId', '==', tenantId),
       fb.firestore.where('tableNumber', '==', tableSelection.tableNumber),
@@ -170,7 +170,7 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
     const ids = [...new Set(saleUuids.filter(Boolean))];
     const docs = [];
     for (let start = 0; start < ids.length; start += 30) {
-      const snapshot = await fb.firestore.getDocsFromServer(fb.firestore.query(
+      const snapshot = await readSaleQuery(fb, fb.firestore.query(
         fb.firestore.collection(fb.dbInstance, 'sales'),
         fb.firestore.where('tenantId', '==', tenantId),
         fb.firestore.where('idempotencyKey', 'in', ids.slice(start, start + 30)),

@@ -1,3 +1,5 @@
+import { proformaBalance } from './proforma-payments.js';
+
 /** Reconcile receipts independently of whether checkout created a sale. All sums use minor units. */
 import { EVIDENCE_LABEL, combinedEvidence, ledgerEvidence, paidStkAmounts, paymentCode, paymentMethodKey, recordedCodeTotals, stkAmountCheck } from './payment-evidence.js';
 
@@ -400,7 +402,7 @@ export function financialSnapshot({ tenantId, from, to, localSales = [], localPa
   // documents. It is an outstanding balance, never a sale or a received payment.
   for (const invoice of invoices.values()) {
     if (methodOf(invoice.paymentStatus) === 'PAID') continue;
-    const amount = Number(invoice.invoice?.dueMinor || 0) / 100;
+    const amount = proformaBalance(invoice, serverPayments).outstandingMinor / 100;
     const row = { id: invoice.id, source: 'proforma', branch_id: invoice.branchId,
       reference: invoice.invoice?.number || invoice.id, customer_name: invoice.invoice?.client?.name || '',
       amount, placed_at: invoice.createdAt, invoice_date: invoice.invoice?.date || '', staff_id: invoice.createdByStaffId || '', status: 'UNPAID' };

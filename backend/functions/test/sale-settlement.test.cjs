@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { attemptBlocks, isVoidable, outstandingMinor, settleSale, settlingStaff, claimSalePayment } = require('../lib/modules/sales/settle');
+const { attemptBlocks, isVoidable, outstandingMinor, settleSale, settlingStaff, claimSalePayment, settlePaidAttemptBills } = require('../lib/modules/sales/settle');
 const { db } = require('../lib/lib/firebase');
 const { printedSnapshotData } = require('./fixtures/printed-bill.cjs');
 
@@ -45,7 +45,7 @@ function harness(docs) {
   const snapshot = (ref) => ({ id: ref.id, ref, exists: docs.has(ref.path), data: () => printedSnapshotData(docs, ref.path) });
   const original = { collection: db.collection, runTransaction: db.runTransaction };
   db.collection = (name) => ({
-    doc: (id = `auto-${docs.size}`) => ({ id, path: `${name}/${id}` }),
+    doc: (id = `auto-${docs.size}`) => ({ id, path: `${name}/${id}`, get: async () => snapshot({ id, path: `${name}/${id}` }) }),
     where: (field, op, value) => ({ __where: [name, field, value] }),
   });
   db.runTransaction = async (fn) => {
@@ -195,6 +195,28 @@ test('a prompt confirmed after the checkout reservation expired still settles ag
     assert.equal(result.settledMinor, 50000);
     assert.equal(result.reference, 'LATECODE01');
     assert.equal(result.verified, true);
+  } finally { restore(); }
+});
+
+test('the server settles a bill whose STK prompt was confirmed after the till stopped waiting', async () => {
+  const docs = base();
+  const attemptId = deterministicId('mpesa-attempt', 't1:late-key');
+  const attempt = { tenantId: 't1', branchId: 'b1', staffId: 's1', status: 'paid', receipt: 'LATECODE01', amountMinor: 50000, settlementSaleIds: [SALE_ID] };
+  docs.set(`mpesa_payments/${attemptId}`, attempt);
+  docs.set(`payment_intents/${deterministicId('intent', 't1:LATECODE01')}`, { tenantId: 't1', attemptId, status: 'verified', amountMinor: 50000 });
+  Object.assign(docs.get(`sales/${SALE_ID}`), { idempotencyKey: 'uuid-1', checkoutId: 'till-gave-up', checkoutStaffId: 's1', checkoutStkKey: 'late-key', checkoutExpiresAt: { toMillis: () => 1 } });
+  const restore = harness(docs);
+  try {
+    assert.deepEqual(await settlePaidAttemptBills(attemptId, attempt), [SALE_ID]);
+    assert.ok(docs.get(`payments/${SALE_ID}_payment_01`).settledAt, 'the credit row closes, so the bill leaves Unpaid');
+    // The till's own recovery afterwards replays the same settlement, never a second payment.
+    const replay = await settleSale.run({ auth, data: { saleUuid: 'uuid-1', requestId: `${attemptId}-uuid-1`, method: 'mpesa', attemptId } });
+    assert.equal(replay.settledMinor, 50000);
+    assert.equal([...docs.values()].filter(row => row.source === 'sale_settlement').length, 1);
+    // Already settled, unpaid, and customer-menu attempts are left alone.
+    assert.deepEqual(await settlePaidAttemptBills(attemptId, docs.get(`mpesa_payments/${attemptId}`)), []);
+    assert.deepEqual(await settlePaidAttemptBills(attemptId, { ...attempt, status: 'pending' }), []);
+    assert.deepEqual(await settlePaidAttemptBills(attemptId, { ...attempt, customerOrderId: 'o1' }), []);
   } finally { restore(); }
 });
 

@@ -16,6 +16,7 @@ import { callFunction } from '../services/firebase';
 import { pullCatalogue, pullIdentity, compareNames } from '../services/catalogue';
 import { escapeHtml } from '../services/print-receipt';
 import { createMobileFilters } from './mobile-filters';
+import { openMergeDuplicates } from './merge-products.js';
 
 export class InventoryView {
   constructor(container) {
@@ -49,8 +50,9 @@ export class InventoryView {
 
   render() {
     this.container.innerHTML = `
-      <div class="view-header">
+      <div class="view-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <h2>Inventory & Stock Control</h2>
+        ${['Owner', 'Manager'].includes(state.currentUser?.role) ? '<button type="button" class="sec-btn" id="inv-merge-dups" title="The same item entered more than once">Merge duplicates</button>' : ''}
       </div>
 
       <div class="split-pane">
@@ -70,6 +72,27 @@ export class InventoryView {
   }
 
   bindEvents() {
+    this.container.querySelector('#inv-merge-dups')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const branchId = state.currentBranch?.id;
+        const stock = new Map();
+        for (const row of await db.stock_balances.where('branchId').equals(branchId || '').toArray()) {
+          if (!stock.has(row.product_id || row.productId)) stock.set(row.product_id || row.productId, new Map());
+          stock.get(row.product_id || row.productId).set(String(row.location || 'HOUSE'), Number(row.qty ?? row.quantity ?? 0));
+        }
+        const found = await openMergeDuplicates({
+          call: callFunction, stock: (id) => stock.get(id),
+          onDone: async () => { await pullCatalogue().catch(() => {}); this.loadSubTab(); },
+        });
+        if (!found) showNotification('No duplicate products found.', 'success');
+      } catch (error) {
+        showNotification(error.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    });
     this.container.addEventListener('input', () => { this.menuEdited = true; }, { once: true });
     this.container.addEventListener('change', () => { this.menuEdited = true; }, { once: true });
     this.container.querySelectorAll('.pane-nav-btn').forEach(btn => {

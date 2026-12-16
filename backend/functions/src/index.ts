@@ -64,3 +64,4 @@ export { correctReceiptTotal } from "./modules/sales/correct-receipt";
 export { recordBillReview } from "./modules/sales/bill-review";
 export { refundSale, movePayment } from "./modules/sales/corrections";
 export { listUnclaimedMpesa } from "./modules/mpesa/unclaimed";
+export { mergeProducts } from "./modules/catalogue/merge";

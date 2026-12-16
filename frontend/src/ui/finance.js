@@ -39,6 +39,7 @@ export class FinanceView {
       // The server re-checks; this only decides whether the buttons are shown.
       canCorrect: () => ['Owner', 'Manager'].includes(state.currentUser?.role),
       correct: (name, payload) => callFunction(name, payload),
+      loadUnclaimed: () => callFunction('listUnclaimedMpesa', { days: 14 }),
     });
     // Orders links a paid bill here: ?resolve=INV-…&do=move|refund opens it.
     const link = new URLSearchParams(globalThis.location?.search || '');

@@ -126,6 +126,31 @@ export class FinanceView {
       '.fin-search-box input::placeholder { color: #8c7355; }',
       '.fin-dark-btn { background: #22160b; border: 1px solid rgba(200,130,42,0.28); color: #f5ece0; border-radius: 10px; padding: 9px 15px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.15s, border-color 0.15s; }',
       '.fin-dark-btn:hover { background: #301f10; border-color: #e8a535; color: #fff; }',
+      '.fin-topbar-controls { position: relative; }',
+      '.fin-period-btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid rgba(232,165,53,0.45); background: #1a1008; color: #f5ece0; font: 700 13px var(--font-main); cursor: pointer; }',
+      '.fin-date-bar { display: none; position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: 340px; flex-direction: column; gap: 12px; padding: 14px; border-radius: 16px; background: #1a1008; border: 1px solid rgba(232,165,53,0.3); box-shadow: 0 20px 50px rgba(0,0,0,0.55); }',
+      '.fin-period-open .fin-date-bar { display: flex; }',
+      '.fin-date-bar .fin-quick-ranges { display: grid; grid-template-columns: 1fr 1fr; border-radius: 12px; }',
+      '.fin-date-bar .fin-range-btn { border-radius: 9px; }',
+      '.fin-seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: #0f0a06; border: 1px solid rgba(180,120,60,0.18); }',
+      '.fin-seg button { flex: 1; height: 32px; border-radius: 9px; border: 0; background: transparent; color: #a08060; font: 700 12px var(--font-main); cursor: pointer; }',
+      '.fin-seg button.active { background: #2b1d10; color: #f5ece0; }',
+      '.fin-custom-range { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #a08060; }',
+      '.mobile-filter-body .fin-date-bar { display: flex; position: static; width: auto; box-shadow: none; border: 0; background: transparent; padding: 0; }',
+      '@media (max-width: 767px) { .fin-period-btn { display: none; } }',
+      '.fin-pay-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }',
+      '.fin-pay-head h2 { margin: 0; font-size: 20px; }',
+      '.fin-pay-period { font-size: 12px; color: #a08060; white-space: nowrap; }',
+      '.fin-pay-total { display: flex; align-items: baseline; gap: 12px; margin: 10px 0 12px; }',
+      '.fin-pay-total strong { font-family: var(--font-display); font-size: clamp(26px, 7vw, 36px); font-weight: 800; white-space: nowrap; }',
+      '.fin-pay-total span { font-size: 13px; color: #a08060; }',
+      '.fin-tender-bar { display: flex; height: 10px; gap: 2px; border-radius: 999px; overflow: hidden; background: #1b1209; }',
+      '.fin-tender-legend { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 12px 0 16px; font-size: 13px; color: #c7b299; }',
+      '.fin-tender-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }',
+      '.fin-tender-legend b { color: #f5ece0; margin-left: 4px; }',
+      '.fin-pay-search { display: flex; gap: 10px; margin-bottom: 12px; }',
+      '.fin-pay-search .fin-search-box { flex: 1; min-width: 0; }',
+      '.fin-pay-search .fin-search-box input { min-width: 0; width: 100%; }',
       '.fin-tender-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: #e2d1bc; font-weight: 600; }',
       '.fin-tender-pill { background: #1b1209; border: 1px solid rgba(200,130,42,0.2); padding: 7px 12px; border-radius: 10px; display: inline-flex; align-items: center; gap: 6px; }',
       /* Clean Minimalist Table — Brown & Black */
@@ -170,26 +195,27 @@ export class FinanceView {
       '      <span class="fin-live-pill">Live</span>',
       '    </div>',
       '    <div class="fin-topbar-controls" id="fin-period-toolbar">',
-      '      <div class="fin-date-bar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">',
-      '        <div class="fin-pill-box">',
-      '          <span>📅</span>',
-      '          <input type="date" id="fin-start" aria-label="Start date" />',
-      '          <span style="color:#6b7280;">—</span>',
-      '          <input type="date" id="fin-end" aria-label="End date" />',
+      '      <button type="button" class="fin-period-btn" id="fin-period-btn" aria-expanded="false" aria-controls="fin-date-bar"><span id="fin-period-label">Today</span> <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#e8a535" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>',
+      '      <div class="fin-date-bar" id="fin-date-bar">',
+      '        <div class="fin-quick-ranges" role="group" aria-label="Quick report period">',
+      '          <button type="button" class="fin-range-btn active" data-fin-range="today">Today</button>',
+      '          <button type="button" class="fin-range-btn" data-fin-range="yesterday">Yesterday</button>',
+      '          <button type="button" class="fin-range-btn" data-fin-range="week">Past week</button>',
+      '          <button type="button" class="fin-range-btn" data-fin-range="month">Past month</button>',
       '        </div>',
-      '        <div class="fin-pill-box">',
-      '          <select id="fin-session-select" aria-label="Trading session">',
-      '            <option value="full">All Hours (Full Day)</option>',
-      '            <option value="morning">Day Session</option>',
-      '            <option value="night">Night Session</option>',
-      '          </select>',
-      '        </div>',
-      '        <button type="button" class="fin-dark-btn" id="fin-load-btn">Refresh</button>',
-      '        <div style="display:none;">',
-      '          <button type="button" data-fin-session="full" class="active">Full</button>',
+      '        <div class="fin-seg" role="group" aria-label="Trading session">',
+      '          <button type="button" data-fin-session="full" class="active">Full day</button>',
       '          <button type="button" data-fin-session="morning">Morning</button>',
       '          <button type="button" data-fin-session="night">Night</button>',
       '        </div>',
+      '        <select id="fin-session-select" aria-label="Trading session" hidden>',
+      '          <option value="full">All Hours (Full Day)</option>',
+      '          <option value="morning">Day Session</option>',
+      '          <option value="night">Night Session</option>',
+      '        </select>',
+      '        <label class="fin-custom-range">Custom',
+      '          <span class="fin-pill-box"><input type="date" id="fin-start" aria-label="Start date" /><span style="color:#6b7280;">—</span><input type="date" id="fin-end" aria-label="End date" /></span>',
+      '        </label>',
       '      </div>',
       '    </div>',
       '  </header>',
@@ -205,12 +231,6 @@ export class FinanceView {
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="sales">Sales &amp; Staff</button>',
       '      <button type="button" class="fin-nav-tab" role="tab" aria-selected="false" data-fin-tab="ai">✨ AI Assistant</button>',
       '    </nav>',
-      '    <div class="fin-quick-ranges" role="group" aria-label="Quick report period">',
-      '      <button type="button" class="fin-range-btn active" data-fin-range="today">Today</button>',
-      '      <button type="button" class="fin-range-btn" data-fin-range="yesterday">Yesterday</button>',
-      '      <button type="button" class="fin-range-btn" data-fin-range="week">Past Week</button>',
-      '      <button type="button" class="fin-range-btn" data-fin-range="month">Past Month</button>',
-      '    </div>',
       '  </div>',
 
       /* Top Bento KPI Cards Row matching Image 2 */
@@ -287,25 +307,25 @@ export class FinanceView {
 
       /* Payment Transactions Card matching Image 1 */
       '    <section class="fin-surface-card" data-fin-section="overview,payments">',
-      '      <div class="fin-surface-header">',
-      '        <div class="fin-surface-title">',
-      '          <h2>Payment Transactions (<span id="fin-collected">0 KES</span>)</h2>',
-      '          <p>Date-range totals · <span id="fin-period-display">Today</span></p>',
+      '      <div class="fin-pay-head">',
+      '        <h2>Payments</h2>',
+      '        <span class="fin-pay-period" id="fin-period-display">Today</span>',
+      '      </div>',
+      '      <div class="fin-pay-total"><strong id="fin-collected">0 KES</strong><span>received</span></div>',
+      '      <div class="fin-tender-bar" id="fin-tender-bar" aria-hidden="true"></div>',
+      '      <div class="fin-tender-legend">',
+      '        <span><i style="background:#e8a535"></i>M-Pesa <b id="fin-mpesa">0 KES</b></span>',
+      '        <span><i style="background:#f5ece0"></i>Cash <b id="fin-cash">0 KES</b></span>',
+      '        <span><i style="background:#c7b299"></i>Card <b id="fin-other">0 KES</b></span>',
+      '        <span><i style="background:#8a6a4a"></i>Bank <b id="fin-bank">0 KES</b></span>',
+      '        <span><i style="background:#f3a08c"></i>Airtel <b id="fin-airtel">0 KES</b></span>',
+      '      </div>',
+      '      <div class="fin-pay-search">',
+      '        <div class="fin-search-box">',
+      '          <span>🔍</span>',
+      '          <input type="search" id="fin-tx-search" placeholder="Search reference, customer or mode" aria-label="Search payment transactions" />',
       '        </div>',
-      '        <div class="fin-surface-actions">',
-      '          <div class="fin-search-box">',
-      '            <span>🔍</span>',
-      '            <input type="search" id="fin-tx-search" placeholder="Search reference, customer or mode" aria-label="Search payment transactions" />',
-      '          </div>',
-      '          <button type="button" class="fin-dark-btn" id="fin-tx-refresh">Refresh</button>',
-      '          <div class="fin-tender-summary">',
-      '            <span class="fin-tender-pill">M-Pesa: <strong id="fin-mpesa" style="color:#e8a535;">0 KES</strong></span>',
-      '            <span class="fin-tender-pill">Cash: <strong id="fin-cash" style="color:#f5ece0;">0 KES</strong></span>',
-      '            <span class="fin-tender-pill">Airtel Money: <strong id="fin-airtel" style="color:#f5ece0;">0 KES</strong></span>',
-      '            <span class="fin-tender-pill">Bank: <strong id="fin-bank" style="color:#f5ece0;">0 KES</strong></span>',
-      '            <span class="fin-tender-pill">Card: <strong id="fin-other" style="color:#f5ece0;">0 KES</strong></span>',
-      '          </div>',
-      '        </div>',
+      '        <button type="button" class="fin-dark-btn" id="fin-tx-refresh" aria-label="Refresh payments" title="Refresh">↻</button>',
       '      </div>',
       '      <div id="fin-transactions" style="overflow-x:auto;"></div>',
       '    </section>',
@@ -410,7 +430,7 @@ export class FinanceView {
     }
   }
 
-  dispose() { this.disposed = true; this.loadRequest = (this.loadRequest || 0) + 1; this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
+  dispose() { this.disposed = true; this.loadRequest = (this.loadRequest || 0) + 1; if (this.closePeriod) { document.removeEventListener('click', this.closePeriod); document.removeEventListener('keydown', this.closePeriod); } this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
 
   bindEvents() {
     this.container.querySelectorAll('[data-fin-tab]').forEach((btn) => {
@@ -439,8 +459,16 @@ export class FinanceView {
         this.renderTransactionsTable();
       });
     }
-    const loadBtn = document.getElementById('fin-load-btn');
-    if (loadBtn) loadBtn.addEventListener('click', () => this.loadMetrics());
+    const periodBtn = document.getElementById('fin-period-btn');
+    const toolbar = document.getElementById('fin-period-toolbar');
+    const setPeriodOpen = (open) => { toolbar?.classList.toggle('fin-period-open', open); periodBtn?.setAttribute('aria-expanded', String(open)); };
+    periodBtn?.addEventListener('click', () => setPeriodOpen(!toolbar.classList.contains('fin-period-open')));
+    toolbar?.addEventListener('click', (event) => { if (event.target.closest('[data-fin-range]')) setPeriodOpen(false); });
+    this.closePeriod = (event) => {
+      if (event.type === 'keydown' ? event.key === 'Escape' : !toolbar?.contains(event.target)) setPeriodOpen(false);
+    };
+    document.addEventListener('click', this.closePeriod);
+    document.addEventListener('keydown', this.closePeriod);
     const txRefresh = document.getElementById('fin-tx-refresh');
     if (txRefresh) txRefresh.addEventListener('click', () => this.loadMetrics());
 
@@ -584,6 +612,12 @@ export class FinanceView {
       set('fin-bank', fmtKes(report.bank));
       set('fin-other', fmtKes(other));
       set('fin-collected', fmtKes(collected));
+      const tenders = [[mpesa, '#e8a535'], [cash, '#f5ece0'], [other, '#c7b299'], [report.bank, '#8a6a4a'], [report.airtel ?? 0, '#f3a08c']];
+      const bar = document.getElementById('fin-tender-bar');
+      if (bar) bar.innerHTML = tenders.filter(([v]) => Number(v) > 0).map(([v, c]) => `<span style="flex:${Number(v)};background:${c}"></span>`).join('');
+      const preset = this.container.querySelector('[data-fin-range].active');
+      const sessionName = { morning: ' · Morning', night: ' · Night' }[session] || '';
+      set('fin-period-label', `${preset ? preset.textContent : startStr === endStr ? startStr : `${startStr} – ${endStr}`}${sessionName}`);
       set('fin-unpaid', fmtKes(report.unpaid));
       set('fin-count', sales.length);
 

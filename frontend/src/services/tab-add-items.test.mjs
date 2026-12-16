@@ -171,7 +171,7 @@ test('walk-in and mixed tabs, and a new table, keep the existing behaviour', asy
 test('Orders offers Add items on an unpaid tab, and only there', () => {
   const tab = { id: 'tab-1', source: 'pos', ref: 'ORD-9', customerName: 'Nicole', branchId: 'b', tableNumber: '9 & 10',
     tabId: 'tab-1', roundIds: ['r1', 'r2'], status: 'awaiting_payment', paymentStatus: 'unpaid', lines: [] };
-  assert.match(renderOrderCard(tab, new Map()), /<a class="sec-btn" href="\/till\?table=9%20%26%2010"[^>]*>Add items<\/a>/);
+  assert.match(renderOrderCard(tab, new Map()), /<a role="menuitem" class="brc-item" href="\/till\?table=9%20%26%2010"[^>]*>[^]*?<strong>Add items<\/strong>/);
   for (const order of [{ ...tab, paymentStatus: 'paid', status: 'completed' }, { ...tab, paymentStatus: 'void', status: 'cancelled' },
     { ...tab, tableNumber: '' }, { ...tab, roundIds: undefined }]) {
     assert.doesNotMatch(renderOrderCard(order, new Map()), />Add items</, JSON.stringify(order));
@@ -220,7 +220,7 @@ test('a tablet can add to a tab another till opened, but not to one still upload
 test('an unpaid bill with no table offers Add items that joins it, so one payment settles both', () => {
   const bill = { id: 's1', source: 'pos', ref: 'INV-BH001-003457', saleUuid: 'uuid-1', customerName: 'Guest', branchId: 'b',
     tableNumber: '', status: 'awaiting_payment', paymentStatus: 'unpaid', lines: [] };
-  assert.match(renderOrderCard(bill, new Map()), /href="\/till\?join=uuid-1&amp;ref=INV-BH001-003457"[^>]*>Add items<\/a>/);
+  assert.match(renderOrderCard(bill, new Map()), /href="\/till\?join=uuid-1&amp;ref=INV-BH001-003457"[^>]*>[^]*?<strong>Add items<\/strong>/);
   for (const order of [{ ...bill, paymentStatus: 'paid', status: 'completed' }, { ...bill, paymentStatus: 'void', status: 'cancelled' }]) {
     assert.doesNotMatch(renderOrderCard(order, new Map()), />Add items</, JSON.stringify(order));
   }
@@ -230,7 +230,7 @@ test('an unpaid bill with no table offers Add items that joins it, so one paymen
 test('Void bill is offered on one unpaid bill, never on paid, voided or a whole merged table', () => {
   const bill = { id: 's1', source: 'pos', ref: 'INV-1', saleUuid: 'u1', customerName: 'Guest', branchId: 'b', tableNumber: '',
     status: 'awaiting_payment', paymentStatus: 'unpaid', lines: [] };
-  assert.match(renderOrderCard(bill, new Map()), /class="sec-btn co-void" data-void-sale="s1"/);
+  assert.match(renderOrderCard(bill, new Map()), /class="brc-item brc-item-red" data-void-sale="s1"/);
   for (const order of [{ ...bill, paymentStatus: 'paid', status: 'completed' }, { ...bill, paymentStatus: 'void', status: 'cancelled' },
     { ...bill, tabId: 't', roundIds: ['a', 'b'], tableNumber: '6' }]) {
     assert.doesNotMatch(renderOrderCard(order, new Map()), /data-void-sale/, JSON.stringify(order));

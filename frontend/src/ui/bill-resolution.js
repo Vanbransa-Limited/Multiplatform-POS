@@ -1,6 +1,6 @@
 import { escapeHtml as e } from '../services/print-receipt.js';
 import { money, renderReceiptDocument } from '../services/receipt-document.js';
-import { actionsMenuHtml, wireActionsMenu, openMoveSheet, openRefundSheet } from './bill-corrections.js';
+import { actionsMenuHtml, billCorrectionItems, bindActionMenus, openMoveSheet, openRefundSheet } from './bill-corrections.js';
 import { resolveBills, searchBills, billTimeline, receiptInputFor, reviewsByBill, keepRecords, documentProblem, BILL_STATES, REVIEW_OUTCOMES } from '../services/bill-resolution.js';
 
 const MAX_REVIEW_BILLS = 20;
@@ -79,6 +79,11 @@ export class BillResolutionPanel {
       const id = event.target.closest('[data-br-detail]')?.dataset.brDetail;
       if (id) this.renderDetail(id);
     });
+    bindActionMenus($('#br-detail'));
+    $('#br-detail').addEventListener('click', (event) => {
+      const kind = event.target.closest('[data-brc]')?.dataset.brc;
+      if (kind) this.openCorrection(kind);
+    });
     this.container.querySelectorAll('[data-br-doc]').forEach(btn => btn.addEventListener('click', () => this.preview(btn.dataset.brDoc)));
     $('#br-review').addEventListener('submit', (event) => { event.preventDefault(); void this.recordReview(); });
     $('#br-close').addEventListener('click', () => $('#br-preview').close());
@@ -113,6 +118,7 @@ export class BillResolutionPanel {
     }
     this.renderStatus();
     this.search(this.query);
+    this.runPending();
   }
 
   async refreshReviews() {
@@ -209,12 +215,37 @@ export class BillResolutionPanel {
             ? reviews.map(r => `<li><span style="color:#a89074;">${e(when(r.at))}</span> · <strong>${e(r.outcome)}</strong> by ${e(this.staffName(r.actorStaffId))}${r.note ? ` — ${e(r.note)}` : ''}</li>`).join('')
             : '<li style="color:#a89074;">No reviews yet.</li>'}</ul></section>
       </div>`;
-    wireActionsMenu(el, (kind) => {
-      const onDone = async () => { await this.refreshRecords(); if (this.detailId) this.renderDetail(this.detailId); };
-      const correct = (name, payload) => this.correct(name, payload);
-      if (kind === 'move') openMoveSheet({ bill, bills: this.bills, correct, onDone });
-      else openRefundSheet({ bill, correct, onDone });
-    });
+  }
+
+  /** Opens a correction pop-up for the bill in the timeline. */
+  openCorrection(kind) {
+    const bill = this.bills.find(b => b.id === this.detailId);
+    if (!bill || !this.correctionsHtml(bill).includes('brc-actions')) return;
+    const onDone = async () => { await this.refreshRecords(); if (this.detailId) this.renderDetail(this.detailId); };
+    const correct = (name, payload) => this.correct(name, payload);
+    if (kind === 'move') openMoveSheet({ bill, bills: this.bills, correct, onDone });
+    else if (kind === 'refund') openRefundSheet({ bill, correct, onDone });
+  }
+
+  /**
+   * Another screen (Orders) links here with a bill and, optionally, the
+   * correction to open. It waits for a complete load, then opens that bill.
+   */
+  openWhenLoaded(query, action) {
+    this.pending = { query: String(query || ''), action };
+    this.search(this.pending.query);
+    this.runPending();
+  }
+
+  runPending() {
+    if (!this.pending || !this.loadedRecords) return;
+    const { query, action } = this.pending;
+    this.pending = null;
+    const wanted = query.trim().toUpperCase();
+    const bill = this.bills.find(b => String(b.invoiceNumber).toUpperCase() === wanted);
+    if (!bill) return;
+    this.renderDetail(bill.id);
+    if (action) this.openCorrection(action);
   }
 
   /** Owner/manager corrections; the server enforces the same rules and re-checks the role. */
@@ -224,7 +255,7 @@ export class BillResolutionPanel {
     if (!this.loadedRecords?.complete || this.refreshFailedAt) {
       return '<span style="color:#e8a535;font-size:13px;">Refresh records while online to correct this bill.</span>';
     }
-    return actionsMenuHtml(bill);
+    return actionsMenuHtml({ id: bill.id, title: `Correct ${bill.invoiceNumber}`, items: billCorrectionItems(), note: 'Owner and Manager only · every correction is audited' });
   }
 
   preview(kind) {

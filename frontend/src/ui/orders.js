@@ -22,6 +22,7 @@ import { manualReceipt } from '../services/manual-receipt';
 import { DEVICE_ID, callFunction, getFirebase } from '../services/firebase';
 import { discountableRounds, selfApproves } from '../services/staff-discount';
 import { openManagerCodeSheet } from './manager-code-sheet';
+import { bindActionMenus, openVoidSheet, openChoiceSheet } from './bill-corrections.js';
 import {
   FIRST_CHECK_MS, acknowledgePrompt, pendingRecoveries, recoverableResponse, recoverStkAttempts, recoveryScope,
   rememberPrompt, removeRecovery, stkSettlementRequestId, updateRecovery,
@@ -146,16 +147,17 @@ export class OrdersView {
     const order = (this.posOrders || []).find((row) => row.id === orderId);
     const uuids = order ? (order.roundUuids || [order.saleUuid]).filter(Boolean) : [];
     if (!order || uuids.length !== 1) return showNotification('Open the bill on its own to void it.', 'error');
-    const reason = window.prompt(`Void ${order.ref}? Say why (for example: duplicate of INV-...).`, '')?.trim();
-    if (!reason) return;
-    try {
-      await voidSale({ saleUuid: uuids[0], reason });
-      await pullSales(undefined, uuids);
-      showNotification(`${order.ref} voided. Its stock is back.`, 'success');
-      await this.loadPosOrders();
-    } catch (error) {
-      showNotification(error.message || 'That bill could not be voided.', 'error');
-    }
+    const total = `KES ${(Number(order.totalMinor || 0) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
+    openVoidSheet({
+      title: `Void ${total.replace('.00', '')}`,
+      chip: `${order.ref} · ${total}${order.tableNumber ? ` · Table ${order.tableNumber}` : ''}`,
+      submit: async ({ reason }) => {
+        await voidSale({ saleUuid: uuids[0], reason });
+        await pullSales(undefined, uuids);
+        return { heading: 'Bill voided', text: `${order.ref} is cancelled. Its stock is back.` };
+      },
+      onDone: () => this.loadPosOrders(),
+    });
   }
 
   /** Owner fixes an M-Pesa amount staff typed wrongly; the rest of the money can then pay bills. */
@@ -931,6 +933,7 @@ export class OrdersView {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); card.click(); }
       });
     });
+    bindActionMenus(this.container.querySelector('#customer-orders-list'));
     this.container.querySelector('#customer-orders-list').addEventListener('click', (event) => {
       const print = event.target.closest('[data-print-order]');
       if (print) return void this.printTicket(print);
@@ -1550,27 +1553,21 @@ export class OrdersView {
     }
     const products = new Map((await db.products.toArray()).map((product) => [product.id, product.name]));
 
-    const names = lines
-      .map((line, index) => `${index + 1}. ${line.qty} × ${products.get(line.product_id) || 'Item'} — KES ${(Number(line.line_total) || 0).toFixed(2)}`)
-      .join('\n');
-    const answer = window.prompt(
-      `${order.ref} · Table ${order.tableNumber}\n\n${names}\n\nType the number of the item to remove, or Cancel.`,
-    );
-    const choice = Number(answer);
-    if (!Number.isInteger(choice) || choice < 1 || choice > lines.length) return;
-
-    const line = lines[choice - 1];
-    try {
-      const { freedTable } = await removeTabLine(line.id);
-      await this.loadPosOrders();
-      this.renderCustomerBoard();
-      // A notification, not the status line: that sits at the top of the board,
-      // off screen from the card being edited, so a failure looked like nothing.
-      showNotification(`${products.get(line.product_id) || 'Item'} removed from ${order.ref}. Its stock is back.`
-        + (freedTable ? ` Nothing is left on Table ${freedTable}, so its tab is closed.` : ''), 'success');
-    } catch (error) {
-      showNotification(error.message || 'That item could not be removed.', 'error');
-    }
+    const money = (kes) => `KES ${(Number(kes) || 0).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
+    const owed = lines.reduce((sum, line) => sum + (Number(line.line_total) || 0), 0);
+    const name = (line) => products.get(line.product_id) || 'Item';
+    openChoiceSheet({
+      icon: 'minus', title: 'Remove an item', sub: 'Only unpaid items can come off. Stock goes back.',
+      chip: `${order.tableNumber ? `Table ${order.tableNumber} · ` : ''}${order.ref}`, question: 'Which item?',
+      options: lines.map((line) => ({ line, label: `${line.qty} × ${name(line)}`, amount: money(line.line_total),
+        effect: [order.tableNumber ? `Table ${order.tableNumber} will owe` : 'This bill will owe', money(owed - (Number(line.line_total) || 0))] })),
+      confirm: (option) => `Remove ${option.label}`,
+      submit: async ({ line }) => {
+        const { freedTable } = await removeTabLine(line.id);
+        return { heading: 'Item removed', text: `${name(line)} is off ${order.ref} and back in stock.${freedTable ? ` Nothing is left on Table ${freedTable}, so its tab is closed.` : ''}` };
+      },
+      onDone: async () => { await this.loadPosOrders(); this.renderCustomerBoard(); },
+    });
   }
 
   /**
@@ -1609,36 +1606,45 @@ export class OrdersView {
       return `${round.invoice_no || round.id.slice(0, 8)} · ${names} · KES ${Number(round.grand_total).toFixed(2)}`;
     };
     const labels = await Promise.all(choices.map(describe));
-    let round = choices[0];
-    if (choices.length > 1) {
-      const answer = Number(window.prompt(`${order.ref} · Table ${order.tableNumber || ''}\n\nAdd the Staff 20% to which round?\n\n${labels.map((label, i) => `${i + 1}. ${label}`).join('\n')}\n\nType its number, or Cancel.`));
-      if (!Number.isInteger(answer) || answer < 1 || answer > choices.length) return;
-      round = choices[answer - 1];
-    }
-    const discountMinor = Math.round(Number(round.grand_total) * 100 * 0.2);
+    const discountOf = (round) => Math.round(Number(round.grand_total) * 100 * 0.2);
+    const money = (minor) => `KES ${(minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
 
-    const apply = async (discountApprovalId) => {
+    const apply = async (round, discountApprovalId) => {
       const result = await callFunction('addRoundStaffDiscount', { saleUuid: round.sale_uuid, ...(discountApprovalId ? { discountApprovalId } : {}) });
       await this.applyRoundDiscountLocally(round, result);
-      await this.loadPosOrders();
-      this.renderCustomerBoard();
-      showNotification(`Staff 20% added to ${result.invoiceNumber || round.invoice_no}: now KES ${(result.totalMinor / 100).toFixed(2)}.`, 'success');
       return result;
     };
-    if (selfApproves(state.currentUser?.role)) {
-      if (!window.confirm(`Add the Staff 20% to ${labels[choices.indexOf(round)]}?`)) return;
-      try { await apply(null); } catch (error) { showNotification(error.message || 'The discount could not be added.', 'error'); }
-      return;
-    }
-    openManagerCodeSheet({
-      subtitle: `Approve the Staff 20% on ${round.invoice_no || 'this round'} for ${state.currentUser?.name || 'this bill'}`,
-      chip: `about −KES ${(discountMinor / 100).toFixed(2)} · ${order.tableNumber ? `Table ${order.tableNumber}` : order.ref}`,
-      keepLabel: 'Cancel',
-      approve: async (code) => {
-        const approval = await callFunction('approveStaffDiscount', { code });
-        await apply(approval.approvalId);
-        return approval.approvedByName;
+    const refresh = async () => { await this.loadPosOrders(); this.renderCustomerBoard(); };
+    const self = selfApproves(state.currentUser?.role);
+    openChoiceSheet({
+      icon: 'percent', title: 'Add Staff 20%', sub: 'For a round that went out without it.',
+      chip: `${order.tableNumber ? `Table ${order.tableNumber} · ` : ''}${choices.length} unpaid round${choices.length === 1 ? '' : 's'}`,
+      question: 'Which round?',
+      options: choices.map((round, i) => ({ round, label: labels[i].replace(/ · KES [\d.,]+$/, ''), amount: `KES ${Number(round.grand_total).toFixed(0)}`,
+        effect: [`${round.invoice_no || 'This round'} will be`, `${money(Number(round.grand_total) * 100 - discountOf(round))} (−${(discountOf(round) / 100).toFixed(0)})`] })),
+      note: self ? '' : `Signed in as ${state.currentUser?.role || 'staff'}: a manager's code comes next.`,
+      confirm: () => (self ? 'Add Staff 20%' : 'Next: manager code'),
+      submit: async ({ round }) => {
+        if (self) {
+          const result = await apply(round, null);
+          return { heading: 'Staff 20% added', text: `${result.invoiceNumber || round.invoice_no} is now KES ${(result.totalMinor / 100).toFixed(2)}.` };
+        }
+        // Hand over to the manager code sheet the cashier already knows.
+        openManagerCodeSheet({
+          subtitle: `Approve the Staff 20% on ${round.invoice_no || 'this round'} for ${state.currentUser?.name || 'this bill'}`,
+          chip: `about −${money(discountOf(round))} · ${order.tableNumber ? `Table ${order.tableNumber}` : order.ref}`,
+          keepLabel: 'Cancel',
+          approve: async (code) => {
+            const approval = await callFunction('approveStaffDiscount', { code });
+            const result = await apply(round, approval.approvalId);
+            await refresh();
+            showNotification(`Staff 20% added to ${result.invoiceNumber || round.invoice_no}: now KES ${(result.totalMinor / 100).toFixed(2)}.`, 'success');
+            return approval.approvedByName;
+          },
+        });
+        return null;
       },
+      onDone: refresh,
     });
   }
 

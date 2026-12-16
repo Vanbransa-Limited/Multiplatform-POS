@@ -9,42 +9,98 @@ const REFUND_METHODS = [['cash', 'Cash'], ['mpesa', 'M-Pesa'], ['bank_transfer',
 const methodLabel = m => ({ mpesa: 'M-Pesa', cash: 'Cash', card: 'Card', bank_transfer: 'Bank', airtel_money: 'Airtel Money' })[m] || m;
 const paymentLabel = p => `${money(p.amountMinor)} · ${methodLabel(p.method)}${p.reference ? ` · ${p.reference}` : ''}`;
 
-/** The Actions button and its menu. A dropdown on desktop; the app's bottom sheet on a phone. */
-export function actionsMenuHtml(bill) {
-  return `<div class="brc-actions">
-    <button type="button" class="brc-actions-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="brc-menu">Actions ${CHEVRON}</button>
-    <dialog id="brc-menu" class="brc-menu" aria-labelledby="brc-menu-title">
-      <header><h2 id="brc-menu-title">Correct ${e(bill.invoiceNumber)}</h2>
+export const ICONS = {
+  move: MOVE_ICON,
+  refund: REFUND_ICON,
+  plus: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  minus: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
+  percent: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M19 5 5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/></svg>',
+  void: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/></svg>',
+  tab: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16"/></svg>',
+  doc: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>',
+};
+
+/**
+ * One menu entry. `attrs` are the data attributes (or href) the screen's own
+ * click handler already listens for; tone is '' (plain), 'gold' or 'red'.
+ */
+export function menuItem({ icon, title, hint, tone = '', attrs = '', href = '' }) {
+  const inner = `<span class="brc-tile">${ICONS[icon] || ''}</span><span><strong>${e(title)}</strong><small>${e(hint)}</small></span>`;
+  const cls = `brc-item${tone ? ` brc-item-${tone}` : ''}`;
+  return href
+    ? `<a role="menuitem" class="${cls}" href="${e(href)}" ${attrs}>${inner}</a>`
+    : `<button type="button" role="menuitem" class="${cls}" ${attrs}>${inner}</button>`;
+}
+
+/** The Actions button and its menu: a dropdown on desktop, the app's bottom sheet on a phone. */
+export function actionsMenuHtml({ id, title, items, note = '', label = 'Actions', small = false }) {
+  const menuId = `brc-menu-${String(id).replace(/[^\w-]/g, '_')}`;
+  return `<div class="brc-actions${small ? ' brc-actions-small' : ''}">
+    <button type="button" class="brc-actions-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="${menuId}">${e(label)} ${CHEVRON}</button>
+    <dialog id="${menuId}" class="brc-menu" aria-labelledby="${menuId}-t">
+      <header><h2 id="${menuId}-t">${e(title)}</h2>
         <button type="button" class="brc-menu-close" aria-label="Close actions"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-      <div class="brc-menu-items" role="menu">
-        <button type="button" role="menuitem" class="brc-item" data-brc="move"><span class="brc-tile">${MOVE_ICON}</span><span><strong>Move a payment</strong><small>It belongs to another bill</small></span></button>
-        <button type="button" role="menuitem" class="brc-item brc-item-red" data-brc="refund"><span class="brc-tile">${REFUND_ICON}</span><span><strong>Refund this bill</strong><small>Money went back to the customer</small></span></button>
-        <p class="brc-menu-note">Owner and Manager only · every correction is audited</p>
-      </div>
+      <div class="brc-menu-items" role="menu">${items.join('')}${note ? `<p class="brc-menu-note">${e(note)}</p>` : ''}</div>
     </dialog>
   </div>`;
 }
 
-/** Wires the menu inside `root`; `onPick('move' | 'refund')` runs after it closes. */
-export function wireActionsMenu(root, onPick) {
-  const button = root.querySelector('.brc-actions-btn');
-  const menu = root.querySelector('.brc-menu');
-  if (!button || !menu) return;
+/** The two corrections on a paid bill, as Bill Resolution shows them. */
+export function billCorrectionItems(attr = 'data-brc') {
+  return [
+    menuItem({ icon: 'move', title: 'Move a payment', hint: 'It belongs to another bill', tone: 'gold', attrs: `${attr}="move"` }),
+    menuItem({ icon: 'refund', title: 'Refund this bill', hint: 'Money went back to the customer', tone: 'red', attrs: `${attr}="refund"` }),
+  ];
+}
+
+/**
+ * Opens and closes every Actions menu inside `root`, once per root. A pick
+ * closes the menu and then reaches the screen's own click handler unchanged.
+ */
+export function bindActionMenus(root) {
+  if (root.dataset.brcBound) return;
+  root.dataset.brcBound = '1';
   const phone = window.matchMedia('(max-width: 767px)');
-  const close = () => { if (menu.open) menu.close(); };
-  const outside = (event) => { if (!root.querySelector('.brc-actions').contains(event.target)) close(); };
-  menu.addEventListener('close', () => { button.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', outside); });
-  button.addEventListener('click', () => {
-    if (menu.open) { close(); return; }
-    if (phone.matches) menu.showModal(); else { menu.show(); document.addEventListener('pointerdown', outside); }
-    button.setAttribute('aria-expanded', 'true');
-    menu.querySelector('.brc-item').focus();
+  let open = null;
+  const outside = (event) => { if (open && !open.closest('.brc-actions').contains(event.target)) open.close(); };
+  const close = () => { if (open?.open) open.close(); };
+  root.addEventListener('click', (event) => {
+    const button = event.target.closest('.brc-actions-btn');
+    if (button) {
+      const menu = button.parentElement.querySelector('.brc-menu');
+      const wasOpen = menu.open;
+      close();
+      if (wasOpen) return;
+      open = menu;
+      menu.addEventListener('close', () => {
+        button.setAttribute('aria-expanded', 'false');
+        document.removeEventListener('pointerdown', outside);
+        if (open === menu) open = null;
+      }, { once: true });
+      if (phone.matches) menu.showModal();
+      else {
+        menu.classList.remove('brc-up');
+        menu.show();
+        // Near the bottom of the screen it opens upwards instead.
+        if (menu.getBoundingClientRect().bottom > window.innerHeight) menu.classList.add('brc-up');
+        document.addEventListener('pointerdown', outside);
+      }
+      button.setAttribute('aria-expanded', 'true');
+      menu.querySelector('.brc-item')?.focus();
+      return;
+    }
+    const menu = event.target.closest('.brc-menu');
+    if (!menu) return;
+    if (event.target === menu || event.target.closest('.brc-menu-close')) { menu.close(); return; }
+    if (event.target.closest('.brc-item')) menu.close();
   });
-  menu.addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); close(); button.focus(); } });
-  menu.addEventListener('click', (event) => {
-    if (event.target === menu || event.target.closest('.brc-menu-close')) { close(); return; }
-    const pick = event.target.closest('[data-brc]')?.dataset.brc;
-    if (pick) { close(); onPick(pick); }
+  root.addEventListener('keydown', (event) => {
+    const menu = event.target.closest?.('.brc-menu');
+    if (event.key === 'Escape' && menu?.open) {
+      event.preventDefault();
+      menu.close();
+      menu.parentElement.querySelector('.brc-actions-btn')?.focus();
+    }
   });
 }
 
@@ -53,7 +109,7 @@ export function wireActionsMenu(root, onPick) {
  * `submit(values)` calls the server and resolves with the done message, or
  * throws; the error shows inside the sheet and nothing changes.
  */
-function openSheet({ red, icon, title, sub, chip, body, confirmLabel, cancelLabel, read, submit, onDone }) {
+export function openSheet({ red, icon, title, sub, chip, body, confirmLabel, cancelLabel, read, submit, onDone }) {
   const returnFocus = document.activeElement;
   const overlay = document.createElement('div');
   overlay.className = 'mcs-overlay';
@@ -90,7 +146,10 @@ function openSheet({ red, icon, title, sub, chip, body, confirmLabel, cancelLabe
     busy = true; go.disabled = true; say('');
     go.textContent = 'Saving…';
     try {
-      const { heading, text } = await submit(values);
+      const out = await submit(values);
+      // null: the flow continues in another sheet (the manager code).
+      if (!out) { overlay.remove(); return; }
+      const { heading, text } = out;
       finished = true;
       form.querySelector('.mcs-entry').classList.add('hidden');
       form.querySelector('.mcs-done').classList.remove('hidden');
@@ -103,6 +162,7 @@ function openSheet({ red, icon, title, sub, chip, body, confirmLabel, cancelLabe
       go.disabled = false;
     } finally { busy = false; }
   });
+  form.addEventListener('input', () => { if (!busy) say(''); });
   form.addEventListener('change', () => { if (!busy) say(''); });
   form.querySelector('.mcs-keep').addEventListener('click', close);
   form.querySelector('.brc-done-btn').addEventListener('click', close);
@@ -195,4 +255,59 @@ export function openRefundSheet({ bill, correct, onDone }) {
     onDone,
   });
   form.querySelector('.brc-chip input')?.focus();
+}
+
+const VOID_REASONS = ['Duplicate of another bill', 'Rung by mistake', 'Customer left before it was served'];
+
+/** Void an unpaid bill: why, as tap choices; a duplicate also names the other bill. */
+export function openVoidSheet({ title, chip, submit, onDone }) {
+  const { form } = openSheet({
+    red: true, icon: ICONS.void, title: 'Void this bill', sub: 'Nothing was paid. The bill is cancelled and its stock goes back.', chip,
+    body: `<fieldset class="brc-opts"><legend class="brc-label">Why?</legend>
+        ${VOID_REASONS.map((reason, i) => `<label class="brc-opt brc-opt-red"><input type="radio" name="reason" value="${e(reason)}"><span>${e(reason)}</span></label>
+          ${i === 0 ? '<input class="brc-field brc-dup" name="detail" maxlength="80" placeholder="Which bill? e.g. INV-…" aria-label="Which bill it duplicates" hidden>' : ''}`).join('')}
+      </fieldset>`,
+    confirmLabel: title, cancelLabel: 'Keep bill',
+    read: (f) => {
+      const reason = f.elements.reason.value;
+      if (!reason) return { error: 'Choose why the bill is being voided.' };
+      const detail = f.elements.detail.value.trim();
+      if (reason === VOID_REASONS[0] && !detail) return { error: 'Say which bill this one duplicates.' };
+      return { reason: reason === VOID_REASONS[0] ? `${reason}: ${detail}` : reason };
+    },
+    submit, onDone,
+  });
+  form.addEventListener('change', () => { form.querySelector('.brc-dup').hidden = form.elements.reason.value !== VOID_REASONS[0]; });
+  form.querySelector('.brc-opt input')?.focus();
+}
+
+/**
+ * Pick one of `options` ({ value, label, amount, effect }) and confirm.
+ * Used for Remove an item and for the Staff 20% round. The effect line and
+ * the button name follow the choice, so the pop-up says what will happen.
+ */
+export function openChoiceSheet({ icon, title, sub, chip, question, options, confirm, note = '', submit, onDone }) {
+  const { form } = openSheet({
+    icon: ICONS[icon], title, sub, chip,
+    body: `<fieldset class="brc-opts"><legend class="brc-label">${e(question)}</legend>
+        ${options.map((o, i) => `<label class="brc-opt"><input type="radio" name="pick" value="${i}" ${options.length === 1 ? 'checked' : ''}><span>${e(o.label)}</span><span>${e(o.amount || '')}</span></label>`).join('')}
+      </fieldset>
+      <div class="brc-effects-slot" aria-live="polite"></div>
+      ${note ? `<p class="mcs-sub brc-note">${e(note)}</p>` : ''}`,
+    confirmLabel: options.length === 1 ? confirm(options[0]) : title, cancelLabel: 'Cancel',
+    read: (f) => {
+      const chosen = options[Number(f.elements.pick.value)];
+      return chosen && f.elements.pick.value !== '' ? { option: chosen } : { error: `${question} Tap one.` };
+    },
+    submit: ({ option }) => submit(option), onDone,
+  });
+  const show = () => {
+    const chosen = options[Number(form.elements.pick.value)];
+    if (!chosen || form.elements.pick.value === '') return;
+    form.querySelector('.brc-effects-slot').innerHTML = chosen.effect ? `<ul class="brc-effects"><li><span>${e(chosen.effect[0])}</span><strong>${e(chosen.effect[1])}</strong></li></ul>` : '';
+    form.querySelector('[type="submit"]').textContent = confirm(chosen);
+  };
+  form.addEventListener('change', show);
+  show();
+  form.querySelector('.brc-opt input')?.focus();
 }

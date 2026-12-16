@@ -252,6 +252,8 @@ export function mergeTabRounds(orders, tabs) {
         roundUuids: order.saleUuid ? [order.saleUuid] : [],
         // Each round's own invoice, so a link or search by any of them finds the card.
         roundRefs: [order.ref],
+        // Which server tab each round sits on: two or more unpaid means the table needs merging.
+        roundTabIds: [order.tabId],
         staffIds: order.staffId ? [order.staffId] : [],
         lines: [...(order.lines || [])],
       };
@@ -263,6 +265,7 @@ export function mergeTabRounds(orders, tabs) {
     group.roundIds.push(order.id);
     if (order.saleUuid) group.roundUuids.push(order.saleUuid);
     group.roundRefs.push(order.ref);
+    group.roundTabIds.push(order.tabId);
     if (order.staffId && !group.staffIds.includes(order.staffId)) group.staffIds.push(order.staffId);
     group.lines.push(...(order.lines || []));
     group.totalMinor += order.totalMinor;
@@ -507,6 +510,9 @@ export function orderMenuItems(order, { paid, voided, addItemsHref, canCorrect }
   if (order.tabId !== undefined && order.roundIds) items.push(menuItem({ icon: 'minus', title: 'Remove an item', hint: 'Stock goes back', attrs: `data-edit-tab="${id}"` }));
   items.push(menuItem({ icon: 'percent', title: 'Add Staff 20%', hint: 'For a round that went out without it', tone: 'gold', attrs: `data-staff-discount="${id}"` }));
   if (!consolidated) items.push(menuItem({ icon: 'void', title: 'Void this bill', hint: 'Duplicate or rung by mistake', tone: 'red', attrs: `data-void-sale="${id}"` }));
+  if (canCorrect && order.tableNumber && new Set((order.roundTabIds || []).filter(Boolean)).size > 1) {
+    items.push(menuItem({ icon: 'tab', title: 'Merge tabs', hint: `Table ${order.tableNumber} has more than one open tab`, tone: 'gold', attrs: `data-merge-tabs="${id}"` }));
+  }
   if (order.tabId !== undefined && order.roundIds && order.tableNumber) items.push(menuItem({ icon: 'tab', title: 'Tab management', hint: `Merge or split Table ${order.tableNumber}'s tab`, href: '/tabs' }));
   return items;
 }

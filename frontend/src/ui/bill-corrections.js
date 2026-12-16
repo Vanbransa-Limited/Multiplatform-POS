@@ -286,20 +286,21 @@ export function openVoidSheet({ title, chip, submit, onDone }) {
  * Used for Remove an item and for the Staff 20% round. The effect line and
  * the button name follow the choice, so the pop-up says what will happen.
  */
-export function openChoiceSheet({ icon, title, sub, chip, question, options, confirm, note = '', submit, onDone }) {
+export function openChoiceSheet({ icon, title, sub, chip, question, options, confirm, note = '', extra = '', submit, onDone }) {
   const { form } = openSheet({
     icon: ICONS[icon], title, sub, chip,
     body: `<fieldset class="brc-opts"><legend class="brc-label">${e(question)}</legend>
         ${options.map((o, i) => `<label class="brc-opt"><input type="radio" name="pick" value="${i}" ${options.length === 1 ? 'checked' : ''}><span>${e(o.label)}</span><span>${e(o.amount || '')}</span></label>`).join('')}
       </fieldset>
       <div class="brc-effects-slot" aria-live="polite"></div>
+      ${extra}
       ${note ? `<p class="mcs-sub brc-note">${e(note)}</p>` : ''}`,
     confirmLabel: options.length === 1 ? confirm(options[0]) : title, cancelLabel: 'Cancel',
     read: (f) => {
       const chosen = options[Number(f.elements.pick.value)];
       return chosen && f.elements.pick.value !== '' ? { option: chosen } : { error: `${question} Tap one.` };
     },
-    submit: ({ option }) => submit(option), onDone,
+    submit: ({ option }) => submit(option, form), onDone,
   });
   const show = () => {
     const chosen = options[Number(form.elements.pick.value)];

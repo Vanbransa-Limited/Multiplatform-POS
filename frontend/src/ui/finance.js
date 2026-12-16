@@ -1,3 +1,4 @@
+import { createPeriodPicker, periodText } from './period-picker.js';
 import { db } from '../db/schema.js';
 import { createMobileFilters } from './mobile-filters.js';
 import { showNotification, state } from '../context.js';
@@ -54,8 +55,8 @@ export class FinanceView {
     this.filterSheet = createMobileFilters({
       container: this.container, toolbar: this.container.querySelector('#fin-period-toolbar'),
       controls: [this.container.querySelector('.fin-date-bar')], title: 'Report filters',
-      count: () => Number(this.container.querySelector('[data-fin-range].active')?.dataset.finRange !== 'today') + Number((this.session || 'full') !== 'full'),
-      reset: () => { this.container.querySelector('[data-fin-session="full"]').click(); this.container.querySelector('[data-fin-range="today"]').click(); },
+      count: () => Number(this.periodPicker?.get().preset !== 'today') + Number((this.session || 'full') !== 'full'),
+      reset: () => { this.periodPicker?.set({ preset: 'today' }); this.container.querySelector('[data-fin-session="full"]').click(); },
     });
     void this.loadMetrics();
   }
@@ -82,10 +83,6 @@ export class FinanceView {
       '.fin-nav-tab:hover { color: #f5ece0; background: #21150b; border-color: rgba(232,165,53,0.4); }',
       '.fin-nav-tab.active { background: linear-gradient(145deg, #3a2410 0%, #261709 100%); color: #e8a535; border-color: rgba(232,165,53,0.65); font-weight: 700; box-shadow: 0 4px 16px rgba(200,130,42,0.22); }',
       '.fin-nav-tab[data-fin-tab="ai"].active { background: linear-gradient(135deg, #e8a535 0%, #c8822a 100%); color: #160d04; border-color: #e8a535; }',
-      '.fin-quick-ranges { display: inline-flex; align-items: center; gap: 4px; background: #140d07; padding: 4px; border-radius: 999px; border: 1px solid rgba(200,130,42,0.18); }',
-      '.fin-range-btn { background: transparent; color: #b89f80; border: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 600; transition: all 0.15s; }',
-      '.fin-range-btn:hover { color: #f5ece0; }',
-      '.fin-range-btn.active { background: #e8a535; color: #160d04; font-weight: 800; }',
       /* Bento KPI Row — Warm Brown & Espresso Black */
       '.fin-bento-grid { display: grid; grid-template-columns: repeat(4, minmax(170px, 1fr)) minmax(280px, 1.3fr); gap: 14px; align-items: stretch; }',
       '@media(max-width: 1280px) { .fin-bento-grid { grid-template-columns: repeat(2, 1fr); } .fin-bento-side { grid-column: span 2; } }',
@@ -127,17 +124,11 @@ export class FinanceView {
       '.fin-dark-btn { background: #22160b; border: 1px solid rgba(200,130,42,0.28); color: #f5ece0; border-radius: 10px; padding: 9px 15px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.15s, border-color 0.15s; }',
       '.fin-dark-btn:hover { background: #301f10; border-color: #e8a535; color: #fff; }',
       '.fin-topbar-controls { position: relative; }',
-      '.fin-period-btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid rgba(232,165,53,0.45); background: #1a1008; color: #f5ece0; font: 700 13px var(--font-main); cursor: pointer; }',
-      '.fin-date-bar { display: none; position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: 340px; flex-direction: column; gap: 12px; padding: 14px; border-radius: 16px; background: #1a1008; border: 1px solid rgba(232,165,53,0.3); box-shadow: 0 20px 50px rgba(0,0,0,0.55); }',
-      '.fin-period-open .fin-date-bar { display: flex; }',
-      '.fin-date-bar .fin-quick-ranges { display: grid; grid-template-columns: 1fr 1fr; border-radius: 12px; }',
-      '.fin-date-bar .fin-range-btn { border-radius: 9px; }',
+      '.fin-date-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }',
+      '.mobile-filter-body .fin-date-bar { flex-direction: column; align-items: stretch; }',
       '.fin-seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: #0f0a06; border: 1px solid rgba(180,120,60,0.18); }',
-      '.fin-seg button { flex: 1; height: 32px; border-radius: 9px; border: 0; background: transparent; color: #a08060; font: 700 12px var(--font-main); cursor: pointer; }',
+      '.fin-seg button { flex: 1; white-space: nowrap; padding: 0 10px; height: 32px; border-radius: 9px; border: 0; background: transparent; color: #a08060; font: 700 12px var(--font-main); cursor: pointer; }',
       '.fin-seg button.active { background: #2b1d10; color: #f5ece0; }',
-      '.fin-custom-range { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #a08060; }',
-      '.mobile-filter-body .fin-date-bar { display: flex; position: static; width: auto; box-shadow: none; border: 0; background: transparent; padding: 0; }',
-      '@media (max-width: 767px) { .fin-period-btn { display: none; } }',
       '.fin-pay-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }',
       '.fin-pay-head h2 { margin: 0; font-size: 20px; }',
       '.fin-pay-period { font-size: 12px; color: #a08060; white-space: nowrap; }',
@@ -195,14 +186,7 @@ export class FinanceView {
       '      <span class="fin-live-pill">Live</span>',
       '    </div>',
       '    <div class="fin-topbar-controls" id="fin-period-toolbar">',
-      '      <button type="button" class="fin-period-btn" id="fin-period-btn" aria-expanded="false" aria-controls="fin-date-bar"><span id="fin-period-label">Today</span> <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#e8a535" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>',
       '      <div class="fin-date-bar" id="fin-date-bar">',
-      '        <div class="fin-quick-ranges" role="group" aria-label="Quick report period">',
-      '          <button type="button" class="fin-range-btn active" data-fin-range="today">Today</button>',
-      '          <button type="button" class="fin-range-btn" data-fin-range="yesterday">Yesterday</button>',
-      '          <button type="button" class="fin-range-btn" data-fin-range="week">Past week</button>',
-      '          <button type="button" class="fin-range-btn" data-fin-range="month">Past month</button>',
-      '        </div>',
       '        <div class="fin-seg" role="group" aria-label="Trading session">',
       '          <button type="button" data-fin-session="full" class="active">Full day</button>',
       '          <button type="button" data-fin-session="morning">Morning</button>',
@@ -213,9 +197,8 @@ export class FinanceView {
       '          <option value="morning">Day Session</option>',
       '          <option value="night">Night Session</option>',
       '        </select>',
-      '        <label class="fin-custom-range">Custom',
-      '          <span class="fin-pill-box"><input type="date" id="fin-start" aria-label="Start date" /><span style="color:#6b7280;">—</span><input type="date" id="fin-end" aria-label="End date" /></span>',
-      '        </label>',
+      '        <span id="fin-period-slot"></span>',
+      '        <input type="hidden" id="fin-start" /><input type="hidden" id="fin-end" />',
       '      </div>',
       '    </div>',
       '  </header>',
@@ -430,7 +413,7 @@ export class FinanceView {
     }
   }
 
-  dispose() { this.disposed = true; this.loadRequest = (this.loadRequest || 0) + 1; if (this.closePeriod) { document.removeEventListener('click', this.closePeriod); document.removeEventListener('keydown', this.closePeriod); } this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
+  dispose() { this.disposed = true; this.loadRequest = (this.loadRequest || 0) + 1; this.periodPicker?.dispose(); this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
 
   bindEvents() {
     this.container.querySelectorAll('[data-fin-tab]').forEach((btn) => {
@@ -459,16 +442,14 @@ export class FinanceView {
         this.renderTransactionsTable();
       });
     }
-    const periodBtn = document.getElementById('fin-period-btn');
-    const toolbar = document.getElementById('fin-period-toolbar');
-    const setPeriodOpen = (open) => { toolbar?.classList.toggle('fin-period-open', open); periodBtn?.setAttribute('aria-expanded', String(open)); };
-    periodBtn?.addEventListener('click', () => setPeriodOpen(!toolbar.classList.contains('fin-period-open')));
-    toolbar?.addEventListener('click', (event) => { if (event.target.closest('[data-fin-range]')) setPeriodOpen(false); });
-    this.closePeriod = (event) => {
-      if (event.type === 'keydown' ? event.key === 'Escape' : !toolbar?.contains(event.target)) setPeriodOpen(false);
-    };
-    document.addEventListener('click', this.closePeriod);
-    document.addEventListener('keydown', this.closePeriod);
+    // Mamazone's period picker: presets on trading-day hours, a month, or a custom range.
+    this.periodPicker = createPeriodPicker({
+      presets: [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'Past week'], ['month', 'Past month']],
+      resolve: (key) => { const r = quickFinancialPeriod(key, new Date(), this.hours); return { from: r.start, to: r.end }; },
+      value: { preset: 'today' }, align: 'right',
+      onChange: () => void this.loadMetrics(),
+    });
+    document.getElementById('fin-period-slot')?.replaceWith(this.periodPicker.el);
     const txRefresh = document.getElementById('fin-tx-refresh');
     if (txRefresh) txRefresh.addEventListener('click', () => this.loadMetrics());
 
@@ -476,22 +457,6 @@ export class FinanceView {
     if (sessionSelect) {
       sessionSelect.addEventListener('change', (e) => {
         this.session = e.target.value;
-        void this.loadMetrics();
-      });
-    }
-
-    document.querySelectorAll('[data-fin-range]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const range = quickFinancialPeriod(button.dataset.finRange, new Date(), this.hours);
-        document.getElementById('fin-start').value = range.start;
-        document.getElementById('fin-end').value = range.end;
-        this.setActiveRange(button.dataset.finRange);
-        void this.loadMetrics();
-      });
-    });
-    for (const id of ['fin-start', 'fin-end']) {
-      document.getElementById(id)?.addEventListener('change', () => {
-        this.setActiveRange(null);
         void this.loadMetrics();
       });
     }
@@ -527,12 +492,6 @@ export class FinanceView {
     });
   }
 
-  setActiveRange(range) {
-    document.querySelectorAll('[data-fin-range]').forEach((button) => {
-      button.classList.toggle('active', button.dataset.finRange === range);
-    });
-  }
-
   async loadMetrics() {
     const request = this.loadRequest = (this.loadRequest || 0) + 1;
     await this.hoursReady;
@@ -540,12 +499,11 @@ export class FinanceView {
     const startEl = document.getElementById('fin-start');
     const endEl = document.getElementById('fin-end');
     if (!startEl || !endEl) return;
-    const preset = this.container.querySelector('[data-fin-range].active')?.dataset.finRange;
-    if (preset) {
-      const period = quickFinancialPeriod(preset, new Date(), this.hours);
-      startEl.value = period.start;
-      endEl.value = period.end;
-    }
+    // A preset is re-read on every load, so "Today" moves on after the trading day turns.
+    const picked = this.periodPicker?.get();
+    if (picked?.preset) this.periodPicker.set({ preset: picked.preset });
+    const period = this.periodPicker?.get();
+    if (period) { startEl.value = period.from; endEl.value = period.to; }
 
     const startStr = startEl.value;
     const endStr = endEl.value;
@@ -588,7 +546,7 @@ export class FinanceView {
       set('fin-source', `${report.dataSource}${sessionNote}`);
 
       set('fin-payment-count', report.paymentCount);
-      set('fin-period-display', `${startStr} — ${endStr}`);
+      set('fin-period-display', periodText({ from: startStr, to: endStr }) + ({ morning: ' · Morning', night: ' · Night' }[session] || ''));
 
       /* Bento KPI numbers matching Image 2 */
       set('fin-hero-collected', fmtInt(collected));
@@ -615,9 +573,6 @@ export class FinanceView {
       const tenders = [[mpesa, '#e8a535'], [cash, '#f5ece0'], [other, '#c7b299'], [report.bank, '#8a6a4a'], [report.airtel ?? 0, '#f3a08c']];
       const bar = document.getElementById('fin-tender-bar');
       if (bar) bar.innerHTML = tenders.filter(([v]) => Number(v) > 0).map(([v, c]) => `<span style="flex:${Number(v)};background:${c}"></span>`).join('');
-      const preset = this.container.querySelector('[data-fin-range].active');
-      const sessionName = { morning: ' · Morning', night: ' · Night' }[session] || '';
-      set('fin-period-label', `${preset ? preset.textContent : startStr === endStr ? startStr : `${startStr} – ${endStr}`}${sessionName}`);
       set('fin-unpaid', fmtKes(report.unpaid));
       set('fin-count', sales.length);
 

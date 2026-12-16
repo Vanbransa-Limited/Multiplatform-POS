@@ -38,6 +38,7 @@ import { catalogueCartLines } from '../services/service-charges';
 import { ProformaRegister } from './proformas';
 import { billableCheckoutRounds, isNonBillableAdjustment } from '../services/checkout-rounds';
 import { readWithDeadline } from '../services/read-deadline';
+import { createPeriodPicker } from './period-picker.js';
 
 /** Cards are large, so a page holds fewer of them than a table row list. */
 const ORDER_CARDS_PER_PAGE = 8;
@@ -127,7 +128,7 @@ export class OrdersView {
     }
   }
 
-  dispose() { this.disposed = true; clearInterval(this.refreshTimer); clearTimeout(this.searchTimer); this.stopOrders?.(); this.proformaRegister?.dispose(); this.filterSheet?.dispose(); }
+  dispose() { this.disposed = true; clearInterval(this.refreshTimer); clearTimeout(this.searchTimer); this.stopOrders?.(); this.proformaRegister?.dispose(); this.filterSheet?.dispose(); this.periodPicker?.dispose(); }
 
   async refreshBoard() {
     if (this.refreshing || this.disposed) return;
@@ -216,16 +217,7 @@ export class OrdersView {
           <!-- Orders by the night they belong to. A trading day runs to the
                next morning, so a table opened at 11pm stays on its own day. -->
           <div class="co-toolbar" id="orders-date-bar">
-            <button type="button" class="co-print" data-orders-range="today">Today</button>
-            <button type="button" class="co-print" data-orders-range="yesterday">Yesterday</button>
-            <button type="button" class="co-print" data-orders-range="week">Past week</button>
-            <button type="button" class="co-print" data-orders-range="all">All dates</button>
-            <label class="co-meta" style="display:flex;align-items:center;gap:6px;margin:0">From
-              <input type="date" id="orders-date-from" class="co-search" style="max-width:170px">
-            </label>
-            <label class="co-meta" style="display:flex;align-items:center;gap:6px;margin:0">To
-              <input type="date" id="orders-date-to" class="co-search" style="max-width:170px">
-            </label>
+            <span id="orders-period-slot"></span>
           </div>
           <div class="co-tabs" id="customer-orders-tabs" role="tablist" aria-label="Filter orders by status"></div>
           <p id="orders-running-note" class="co-meta" style="padding:0 16px 12px;margin:0">Running shows unpaid orders from all dates. Confirmed payments move to history.</p>
@@ -925,7 +917,7 @@ export class OrdersView {
         this.customerTab = 'all'; this.dateFrom = ''; this.dateTo = ''; this.customerPage = 1;
         this.allBranches = ['Owner', 'Manager'].includes(state.currentUser?.role);
         this.container.querySelector('#orders-all-branches').checked = this.allBranches;
-        this.container.querySelector('#orders-date-from').value = ''; this.container.querySelector('#orders-date-to').value = '';
+        this.periodPicker?.set({ preset: 'all' });
         this.renderCustomerBoard();
       },
     });
@@ -1045,32 +1037,23 @@ export class OrdersView {
     // reset to page one.
     // Dates narrow the board without touching the status tabs, so "pending,
     // last night" is one question rather than two screens.
-    this.container.querySelector('#orders-date-bar').addEventListener('click', (event) => {
-      const button = event.target.closest('[data-orders-range]');
-      if (!button) return;
-      const range = button.dataset.ordersRange;
-      if (range === 'all') {
-        this.dateFrom = '';
-        this.dateTo = '';
-      } else {
-        const period = quickFinancialPeriod(range, new Date(), this.hours);
-        this.dateFrom = period.start;
-        this.dateTo = period.end;
-      }
-      this.container.querySelector('#orders-date-from').value = this.dateFrom;
-      this.container.querySelector('#orders-date-to').value = this.dateTo;
-      this.customerPage = 1;
-      this.renderCustomerBoard();
-    });
-
-    for (const id of ['orders-date-from', 'orders-date-to']) {
-      this.container.querySelector(`#${id}`).addEventListener('change', () => {
-        this.dateFrom = this.container.querySelector('#orders-date-from').value;
-        this.dateTo = this.container.querySelector('#orders-date-to').value;
+    // Mamazone's period picker: trading-day presets, a month, or a custom range.
+    this.periodPicker = createPeriodPicker({
+      presets: [['all', 'All dates'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'Past week']],
+      resolve: (key) => {
+        if (key === 'all') return { from: '', to: '' };
+        const period = quickFinancialPeriod(key, new Date(), this.hours);
+        return { from: period.start, to: period.end };
+      },
+      value: { preset: 'all' },
+      onChange: ({ from, to }) => {
+        this.dateFrom = from;
+        this.dateTo = to;
         this.customerPage = 1;
         this.renderCustomerBoard();
-      });
-    }
+      },
+    });
+    this.container.querySelector('#orders-period-slot').replaceWith(this.periodPicker.el);
 
     this.container.querySelector('#customer-orders-tabs').addEventListener('click', (event) => {
       const tab = event.target.closest('[data-order-tab]');

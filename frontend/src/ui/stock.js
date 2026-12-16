@@ -47,14 +47,17 @@ export class StockView {
   // The server's upsertProduct rule: a store manager may add an item, unpriced.
   get canAddItem() { return ['Owner', 'Manager', 'Store Manager'].includes(state.currentUser?.role); }
   get canPriceItem() { return ['Owner', 'Manager'].includes(state.currentUser?.role); }
-  /** Booking a delivery is Storeman's job; requesting stock into House is Barman's job. */
+  /**
+   * Mirrors the server's STOCK_ROLES. Any stock role may move Store -> House;
+   * an approver's move happens at once, anyone else's waits for an approver.
+   */
   get canWrite() {
     const role = state.currentUser?.role;
-    if (this.action === 'request') return ['Owner', 'Supervisor', 'Bar Staff'].includes(role);
+    if (this.action === 'request') return ['Owner', 'Manager', 'Store Manager', 'Supervisor', 'Bar Staff', 'Store Keeper'].includes(role);
     return ['Owner', 'Manager', 'Store Manager', 'Store Keeper'].includes(role);
   }
-  /** Supervisor (or Owner) approves House requests before Storeman can dispatch. */
-  get canApprove() { return ['Owner', 'Manager', 'Supervisor', 'Store Manager'].includes(state.currentUser?.role); }
+  /** Server's STOCK_ROLES.approve: the only roles whose move needs no sign-off. */
+  get canApprove() { return ['Owner', 'Manager', 'Store Manager'].includes(state.currentUser?.role); }
   /** Storeman (or Owner) dispatches stock from Store to House after Supervisor approval. */
   get canDispatch() { return ['Owner', 'Manager', 'Store Keeper', 'Store Manager'].includes(state.currentUser?.role); }
   /** Barman (or Supervisor/Owner) accepts dispatched stock into House Stock. */
@@ -199,10 +202,12 @@ export class StockView {
     return store
       ? {
         title: 'House Stock',
-        blurb: 'What service can actually reach. Sales come out of here. Top it up by requesting from the Store. A request waits for the store manager to approve it, then the stock moves.',
-        formTitle: 'Request from the Store',
-        formHint: 'Asks the store manager to move stock from the Store into the House. Nothing moves until they approve.',
-        verb: 'Request into House',
+        blurb: 'What service can actually reach. Sales come out of here. Top it up from the Store.',
+        formTitle: this.canApprove ? 'Move from the Store' : 'Request from the Store',
+        formHint: this.canApprove
+          ? 'Moves stock from the Store into the House now. Store goes down, House goes up, both recorded.'
+          : 'Asks an Owner, Manager or Store Manager to move stock from the Store into the House. Nothing moves until they approve.',
+        verb: this.canApprove ? 'Move into House' : 'Request into House',
       }
       : {
         title: 'House Stock',
@@ -517,14 +522,14 @@ export class StockView {
       if (status === 'dispatched') {
         return '<span style="display:inline-block;background:rgba(16,185,129,0.18);color:#6ee7b7;border:1px solid rgba(16,185,129,0.4);padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;">3 · Dispatched by Storeman · Ready for Barman to Accept</span>';
       }
-      return '<span style="display:inline-block;background:rgba(255,255,255,0.07);color:#d1c3b0;border:1px solid rgba(200,130,42,0.28);padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;">1 · Awaiting Supervisor Approval</span>';
+      return '<span style="display:inline-block;background:rgba(255,255,255,0.07);color:#d1c3b0;border:1px solid rgba(200,130,42,0.28);padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;">Awaiting approval</span>';
     };
     const actionCell = (r) => {
       const id = esc(r.id);
       if (r.status === 'pending') {
         return this.canApprove
-          ? `<button type="button" class="primary-btn" style="padding:6px 12px;font-size:12px;" data-decide="approve" data-request="${id}">✓ Supervisor Approve</button> <button type="button" class="stk-edit" data-decide="reject" data-request="${id}">Reject</button>`
-          : '<span style="font-size:12px;color:var(--text-secondary);">Waiting for Supervisor approval</span>';
+          ? `<button type="button" class="primary-btn" style="padding:6px 12px;font-size:12px;" data-decide="approve" data-request="${id}">✓ Approve and move</button> <button type="button" class="stk-edit" data-decide="reject" data-request="${id}">Reject</button>`
+          : '<span style="font-size:12px;color:var(--text-secondary);">Waiting for an Owner, Manager or Store Manager</span>';
       }
       if (r.status === 'approved_for_dispatch') {
         return this.canDispatch
@@ -540,7 +545,7 @@ export class StockView {
     };
     return `<section id="stk-requests" class="stk-card">
       <h3>Stock Transfer Queue — Store → House (${list.length})</h3>
-      <p class="stk-hint">Workflow: 1) Barman requests stock → 2) Supervisor approves → 3) Storeman dispatches from Store → 4) Barman accepts new stock into House.</p>
+      <p class="stk-hint">Requests from Supervisors, Bar Staff and Store Keepers wait here. Approving moves the stock from the Store into the House at once.</p>
       <div class="stk-table-wrap"><table class="stk-table">
         <thead><tr><th>Item</th><th class="num">Qty</th><th>Requested by</th><th>Stage</th><th>Note</th><th style="text-align:right">Action</th></tr></thead>
         <tbody>${list.map((r) => `<tr>
@@ -794,7 +799,7 @@ export class StockView {
       this.search = search;
       this.say(
         (payload.action === 'request' && result.status === 'pending'
-          ? 'Requested. Waiting for the Supervisor to approve before Storeman dispatches.'
+          ? 'Requested. Waiting for an Owner, Manager or Store Manager to approve.'
           : payload.action === 'request'
           ? `Moved into the House. House now ${result.qty}, Store ${result.storeQty}.`
           : `Saved. ${this.location === 'STORE' ? 'Store' : 'House'} now ${result.qty}.`)

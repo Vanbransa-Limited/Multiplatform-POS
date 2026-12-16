@@ -273,3 +273,4 @@ a.brc-item { text-decoration: none; }
 .co-card:has(.brc-menu[open]) { position: relative; z-index: 5; transform: none; }
 .co-card:has(.brc-menu[open]) .co-thumb { border-radius: 12px 0 0 12px; overflow: hidden; }
 .brc-menu.brc-up:not(:modal) { top: auto; bottom: calc(100% + 6px); }
+.brc-switch-row[hidden], .brc-opt[hidden] { display: none; }

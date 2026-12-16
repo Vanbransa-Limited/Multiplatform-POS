@@ -1,5 +1,6 @@
 import { escapeHtml as e } from '../services/print-receipt.js';
 import { money, renderReceiptDocument } from '../services/receipt-document.js';
+import { actionsMenuHtml, wireActionsMenu, openMoveSheet, openRefundSheet } from './bill-corrections.js';
 import { resolveBills, searchBills, billTimeline, receiptInputFor, reviewsByBill, keepRecords, documentProblem, BILL_STATES, REVIEW_OUTCOMES } from '../services/bill-resolution.js';
 
 const MAX_REVIEW_BILLS = 20;
@@ -17,8 +18,8 @@ const newRequestId = () => `review-${globalThis.crypto.randomUUID()}`;
  * audit note. A bill's status always comes from the ledger, never from a review.
  */
 export class BillResolutionPanel {
-  constructor(container, { records, refresh, staffName, business, loadReviews, submitReview }) {
-    Object.assign(this, { container, records, refreshRecords: refresh, staffName, business, loadReviews, submitReview });
+  constructor(container, { records, refresh, staffName, business, loadReviews, submitReview, canCorrect = () => false, correct }) {
+    Object.assign(this, { container, records, refreshRecords: refresh, staffName, business, loadReviews, submitReview, canCorrect, correct });
     this.selected = new Set();
     this.query = '';
     this.reviews = new Map();
@@ -29,7 +30,7 @@ export class BillResolutionPanel {
     this.container.innerHTML = `
       <div class="fin-surface-header"><div class="fin-surface-title">
         <h2>Bill Resolution &amp; Receipts</h2>
-        <p>Search by invoice number, M-Pesa code, table or the customer's full phone number. Searches every loaded bill, not just the period above. Nothing here changes a bill, a payment or a table.</p>
+        <p>Search by invoice number, M-Pesa code, table or the customer's full phone number. Searches every loaded bill, not just the period above. Only <strong>Actions</strong> on an open bill (owner or manager) changes a bill or payment.</p>
       </div></div>
       <div id="br-status" role="status" style="margin:6px 0 10px;font-size:13px;"></div>
       <form id="br-search" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
@@ -186,13 +187,44 @@ export class BillResolutionPanel {
     this.detailId = bill ? id : null;
     if (!bill) { el.innerHTML = ''; return; }
     const reviews = this.reviews.get(id) || [];
-    el.innerHTML = `<h3 style="margin:8px 0;">${e(bill.invoiceNumber)} — ledger status: ${e(BILL_STATES[bill.state])}</h3>
-      <ol id="br-timeline" style="margin:0;padding-left:20px;line-height:1.7;">${billTimeline(bill).map(ev => `<li><span style="color:#a89074;">${e(when(ev.at))}</span> · ${e(ev.text)}</li>`).join('')}</ol>
-      <h4 style="margin:14px 0 4px;">Manager reviews <span style="font-weight:400;color:#a89074;font-size:12px;">— notes only. The ledger status above is not changed by a review.</span></h4>
-      ${this.reviewsFailed ? '<p style="color:#e8a535;font-size:13px;">Reviews could not be loaded.</p>' : ''}
-      <ul id="br-reviews" style="margin:0;padding-left:20px;line-height:1.7;">${reviews.length
-        ? reviews.map(r => `<li><span style="color:#a89074;">${e(when(r.at))}</span> · <strong>${e(r.outcome)}</strong> by ${e(this.staffName(r.actorStaffId))}${r.note ? ` — ${e(r.note)}` : ''}</li>`).join('')
-        : '<li style="color:#a89074;">No reviews yet.</li>'}</ul>`;
+    const card = 'background:#140e08;border:1px solid rgba(180,120,60,0.18);border-radius:16px;padding:18px 22px;';
+    const label = 'margin:0 0 10px;font-size:12px;font-weight:700;letter-spacing:0.08em;color:#a89074;';
+    el.innerHTML = `<section style="${card}display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-top:12px;">
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <span class="fin-ref-code">${e(bill.invoiceNumber)}</span>
+          <h3 style="margin:0;font-family:var(--font-display);font-size:26px;">${e(money(bill.totalMinor))} <span style="font:600 13px var(--font-main);color:#a89074;">paid ${e(money(bill.paidMinor))} · owes ${e(money(bill.outstandingMinor))}</span></h3>
+          <span style="font-size:13px;color:#c7b299;">${e(bill.tableNumber ? `Table ${bill.tableNumber}` : 'No table')} · ${e(this.staffName(bill.staffId))} · ${e(when(bill.soldAt))}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span style="padding:7px 12px;border-radius:999px;border:1px solid currentColor;font-size:12px;font-weight:800;color:${TONE[bill.state]};">${e(BILL_STATES[bill.state])}</span>
+          ${this.correctionsHtml(bill)}
+        </div>
+      </section>
+      <div class="br-detail-grid">
+        <section style="${card}"><h4 style="${label}">TIMELINE</h4>
+          <ol id="br-timeline" style="margin:0;padding-left:20px;line-height:1.7;">${billTimeline(bill).map(ev => `<li><span style="color:#a89074;">${e(when(ev.at))}</span> · ${e(ev.text)}</li>`).join('')}</ol></section>
+        <section style="${card}"><h4 style="${label}">MANAGER REVIEWS <span style="font-weight:400;letter-spacing:0;">— notes only; they never change the ledger status</span></h4>
+          ${this.reviewsFailed ? '<p style="color:#e8a535;font-size:13px;">Reviews could not be loaded.</p>' : ''}
+          <ul id="br-reviews" style="margin:0;padding-left:20px;line-height:1.7;">${reviews.length
+            ? reviews.map(r => `<li><span style="color:#a89074;">${e(when(r.at))}</span> · <strong>${e(r.outcome)}</strong> by ${e(this.staffName(r.actorStaffId))}${r.note ? ` — ${e(r.note)}` : ''}</li>`).join('')
+            : '<li style="color:#a89074;">No reviews yet.</li>'}</ul></section>
+      </div>`;
+    wireActionsMenu(el, (kind) => {
+      const onDone = async () => { await this.refreshRecords(); if (this.detailId) this.renderDetail(this.detailId); };
+      const correct = (name, payload) => this.correct(name, payload);
+      if (kind === 'move') openMoveSheet({ bill, bills: this.bills, correct, onDone });
+      else openRefundSheet({ bill, correct, onDone });
+    });
+  }
+
+  /** Owner/manager corrections; the server enforces the same rules and re-checks the role. */
+  correctionsHtml(bill) {
+    if (!this.canCorrect() || bill.voided || !bill.paid.length) return '';
+    // Corrections name bills by what is on screen; an offline or partial load could name the wrong one.
+    if (!this.loadedRecords?.complete || this.refreshFailedAt) {
+      return '<span style="color:#e8a535;font-size:13px;">Refresh records while online to correct this bill.</span>';
+    }
+    return actionsMenuHtml(bill);
   }
 
   preview(kind) {

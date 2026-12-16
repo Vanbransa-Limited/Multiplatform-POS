@@ -36,6 +36,9 @@ export class FinanceView {
         kraPin: state.currentTenant?.kra_pin || '', phone: state.currentTenant?.phone || '' }),
       loadReviews: loadBillReviews,
       submitReview: payload => callFunction('recordBillReview', payload),
+      // The server re-checks; this only decides whether the buttons are shown.
+      canCorrect: () => ['Owner', 'Manager'].includes(state.currentUser?.role),
+      correct: (name, payload) => callFunction(name, payload),
     });
     this.hoursReady = pullTradingHours().then(hours => {
       if (!this.disposed) this.hours = hours;

@@ -177,6 +177,50 @@ export function isVoidable(payments: { method?: unknown; settledAt?: unknown }[]
     && payments.every((payment) => String(payment?.method) === 'credit' && !payment?.settledAt);
 }
 
+export type StockRestoration = { data: FirebaseFirestore.DocumentData; soldQty: number;
+  balanceRef: FirebaseFirestore.DocumentReference; currentQty: number };
+
+/** What a sale took from stock, with each balance read now: a transaction may not read after it writes. */
+export async function readSaleStock(tx: FirebaseFirestore.Transaction, saleId: string): Promise<StockRestoration[]> {
+  const movementDocs = await tx.get(db.collection('stock_movements').where('referenceId', '==', saleId));
+  const restorations: StockRestoration[] = [];
+  for (const movement of movementDocs.docs) {
+    const data = movement.data();
+    if (data.type !== 'SALE') continue;
+    const balanceRef = db.collection('stock_balances').doc(
+      `${String(data.branchId)}_${String(data.productId)}_${String(data.location)}`,
+    );
+    const balance = await tx.get(balanceRef);
+    restorations.push({ data, soldQty: Number(data.qty) || 0, balanceRef, currentQty: Number(balance.data()?.qty) || 0 });
+  }
+  return restorations;
+}
+
+/** Puts back what readSaleStock found, one SALE_VOID movement per line. A sale is withdrawn once, so the ids never collide. */
+export function restoreSaleStock(tx: FirebaseFirestore.Transaction, restorations: StockRestoration[],
+  m: { tenantId: string; staffId: string; saleId: string; now: Timestamp }) {
+  restorations.forEach(({ data, soldQty, balanceRef, currentQty }, index) => {
+    // The movement is negative, so subtracting it puts the stock back.
+    const restoredQty = currentQty - soldQty;
+    tx.update(balanceRef, { qty: restoredQty, updatedAt: m.now });
+    const movementId = `${m.saleId}_void_${String(index + 1).padStart(2, '0')}`;
+    tx.set(db.collection('stock_movements').doc(movementId), {
+      id: movementId,
+      tenantId: m.tenantId,
+      branchId: data.branchId,
+      productId: data.productId,
+      location: data.location,
+      type: 'SALE_VOID',
+      qty: -soldQty,
+      balanceAfterQty: restoredQty,
+      referenceType: 'sale',
+      referenceId: m.saleId,
+      createdByStaffId: m.staffId,
+      createdAt: m.now,
+    });
+  });
+}
+
 /**
  * Takes back an order that was registered but never paid for.
  *
@@ -229,44 +273,9 @@ export const voidSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(asy
       );
     }
 
-    const movementDocs = await tx.get(
-      db.collection('stock_movements').where('referenceId', '==', saleId),
-    );
-    // Read every balance before writing any of them: a transaction may not
-    // read after it has written.
-    const restorations = [];
-    for (const movement of movementDocs.docs) {
-      const data = movement.data();
-      if (data.type !== 'SALE') continue;
-      const soldQty = Number(data.qty) || 0;
-      const balanceRef = db.collection('stock_balances').doc(
-        `${String(data.branchId)}_${String(data.productId)}_${String(data.location)}`,
-      );
-      const balance = await tx.get(balanceRef);
-      restorations.push({ data, soldQty, balanceRef, currentQty: Number(balance.data()?.qty) || 0 });
-    }
-
+    const restorations = await readSaleStock(tx, saleId);
     const now = Timestamp.now();
-    restorations.forEach(({ data, soldQty, balanceRef, currentQty }, index) => {
-      // The movement is negative, so subtracting it puts the stock back.
-      const restoredQty = currentQty - soldQty;
-      tx.update(balanceRef, { qty: restoredQty, updatedAt: now });
-      const movementId = `${saleId}_void_${String(index + 1).padStart(2, '0')}`;
-      tx.set(db.collection('stock_movements').doc(movementId), {
-        id: movementId,
-        tenantId: actor.tenantId,
-        branchId: data.branchId,
-        productId: data.productId,
-        location: data.location,
-        type: 'SALE_VOID',
-        qty: -soldQty,
-        balanceAfterQty: restoredQty,
-        referenceType: 'sale',
-        referenceId: saleId,
-        createdByStaffId: actor.staffId,
-        createdAt: now,
-      });
-    });
+    restoreSaleStock(tx, restorations, { tenantId: actor.tenantId, staffId: actor.staffId, saleId, now });
 
     // Stamped, not deleted: the receivable existed and then was withdrawn.
     for (const payment of payments) {

@@ -362,3 +362,14 @@ test('the Actions menu offers only what applies, and Move/Refund only to an owne
   assert.match(unpaid, /data-settle-sale="s9"/);
   assert.doesNotMatch(unpaid, /do=refund/);
 });
+
+test('a table split across two server tabs offers Merge tabs to a manager only', () => {
+  const round = (id, tab) => saleAsOrder({ id, sale_uuid: id, invoice_no: `INV-${id}`, branch_id: 'b1', table_no: '4',
+    tab_id: tab, order_reference: `ORD-${tab}`, grand_total: 100, status: 'PENDING_PAYMENT' }, { payments: [{ method: 'CREDIT', amount: 100 }] });
+  const [split] = mergeTabRounds([round('r1', 'A'), round('r2', 'B')], []);
+  assert.deepEqual(split.roundTabIds, ['A', 'B']);
+  assert.match(renderOrderCard(split, undefined, { canCorrect: true }), /data-merge-tabs="[^"]+"[^]*?<strong>Merge tabs</);
+  assert.doesNotMatch(renderOrderCard(split, undefined, { canCorrect: false }), /Merge tabs/);
+  const [one] = mergeTabRounds([round('r1', 'A'), round('r2', 'A')], []);
+  assert.doesNotMatch(renderOrderCard(one, undefined, { canCorrect: true }), /Merge tabs/);
+});

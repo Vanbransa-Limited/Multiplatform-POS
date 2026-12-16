@@ -950,6 +950,8 @@ export class OrdersView {
       if (staff20) return void this.addStaffDiscountToRound(staff20.dataset.staffDiscount);
       const edit = event.target.closest('[data-edit-tab]');
       if (edit) return void this.openTabEditor(edit.dataset.editTab);
+      const mergeTabs = event.target.closest('[data-merge-tabs]');
+      if (mergeTabs) return void this.openMergeTabs(mergeTabs.dataset.mergeTabs);
       const invoice = event.target.closest('[data-invoice-sale]');
       if (invoice) void this.openInvoiceModal(invoice.dataset.invoiceSale);
     });
@@ -1577,6 +1579,57 @@ export class OrdersView {
         return { heading: 'Item removed', text: `${name(line)} is off ${order.ref} and back in stock.${freedTable ? ` Nothing is left on Table ${freedTable}, so its tab is closed.` : ''}` };
       },
       onDone: async () => { await this.loadPosOrders(); this.renderCustomerBoard(); },
+    });
+  }
+
+  /**
+   * Puts every unpaid round at a table onto one tab and reprints it as one invoice.
+   *
+   * Rounds rung under two tabs at one table are one card here but two bills on
+   * the server, which then refuses the next round. The server moves the rounds;
+   * the combined invoice replaces the ones already handed out.
+   */
+  async openMergeTabs(cardId) {
+    const order = this.posOrders.find((entry) => entry.id === cardId);
+    if (!order) return;
+    const rounds = (await Promise.all((order.roundIds || []).map((id) => db.sales.get(id))))
+      .filter((round) => round && round.tab_id && round.status === 'PENDING_PAYMENT');
+    const tabs = new Map();
+    for (const round of rounds) {
+      const tab = tabs.get(round.tab_id) || { tabId: round.tab_id, ref: round.order_reference || round.invoice_no, rounds: 0, total: 0, opened: round.created_at };
+      tab.rounds += 1; tab.total += Number(round.grand_total) || 0;
+      if (round.created_at < tab.opened) tab.opened = round.created_at;
+      tabs.set(round.tab_id, tab);
+    }
+    if (tabs.size < 2) { showNotification(`Table ${order.tableNumber} is already one tab.`, 'info'); return; }
+    const money = (kes) => `KES ${kes.toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
+    const time = (at) => (at ? new Date(at).toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }) : '');
+    const total = [...tabs.values()].reduce((sum, tab) => sum + tab.total, 0);
+    const options = [...tabs.values()].sort((a, b) => String(a.opened).localeCompare(String(b.opened))).map((tab) => ({
+      tab, label: `${tab.ref} · ${tab.rounds} round${tab.rounds === 1 ? '' : 's'} · opened ${time(tab.opened)}`,
+      amount: money(tab.total), effect: [`Table ${order.tableNumber} will owe, on one invoice`, money(total)],
+    }));
+    let print = true;
+    let keptRound = null;
+    openChoiceSheet({
+      icon: 'tab', title: 'Merge tabs', sub: `Table ${order.tableNumber} has ${tabs.size} open tabs. They become one bill.`,
+      chip: `Table ${order.tableNumber} · ${rounds.length} rounds`, question: 'Keep which tab?', options,
+      extra: `<label class="brc-switch-row"><span><strong>Print the combined invoice</strong><small>Replaces the ones you handed out</small></span><input type="checkbox" name="print" role="switch" checked></label>`,
+      confirm: () => 'Merge & print',
+      submit: async ({ tab }, form) => {
+        print = form.elements.print.checked;
+        const result = await callFunction('mergeTableTabs', { branchId: order.branchId, tableNumber: order.tableNumber, keepTabId: tab.tabId });
+        await pullSales(undefined, rounds.map((round) => round.sale_uuid).filter(Boolean));
+        keptRound = rounds[0].id;
+        return { heading: 'Tabs merged', text: `Table ${order.tableNumber} is one bill now: ${result.orderReference || tab.ref}, ${money(total)}.` };
+      },
+      onDone: async () => {
+        await this.loadPosOrders(); this.renderCustomerBoard();
+        const card = this.posOrders.find((entry) => entry.id === keptRound || entry.roundIds?.includes(keptRound));
+        if (!card) return;
+        await this.openInvoiceModal(card.id);
+        if (print) document.getElementById('orders-modal-print')?.click();
+      },
     });
   }
 

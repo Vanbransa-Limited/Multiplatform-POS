@@ -56,6 +56,37 @@ const CONTROL = {
   fontFamily: "var(--font-main)",
   fontSize: 13,
 } as const;
+const PRESETS: Record<string, string> = { today: "Today", yesterday: "Yesterday", week: "Past week", month: "Past month" };
+
+const STYLES = `
+.mp-head { display: flex; justify-content: space-between; align-items: center; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.mp-head h2 { margin: 0; font-size: 22px; font-weight: 700; }
+.mp-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.mp-seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: #0f0a06; border: 1px solid rgba(180,120,60,0.18); }
+.mp-seg button { height: 32px; padding: 0 12px; border-radius: 9px; border: 0; background: transparent; color: #a08060; font-size: 12px; font-weight: 700; cursor: pointer; }
+.mp-seg button.on { background: #2b1d10; color: #f5ece0; }
+.mp-period-wrap { position: relative; }
+.mp-period { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid rgba(232,165,53,0.45); background: #1a1008; color: #f5ece0; font-size: 13px; font-weight: 700; cursor: pointer; }
+.mp-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: 300px; display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 16px; background: #1a1008; border: 1px solid rgba(232,165,53,0.3); box-shadow: 0 20px 50px rgba(0,0,0,0.55); }
+.mp-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.mp-presets button { height: 36px; border-radius: 9px; border: 1px solid rgba(180,120,60,0.25); background: transparent; color: #d9c4a8; font-size: 12px; font-weight: 700; cursor: pointer; }
+.mp-presets button.on { background: #e8a535; border-color: #e8a535; color: #160d04; }
+.mp-custom { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #a08060; }
+.mp-custom span { display: flex; gap: 6px; }
+.mp-custom input { flex: 1; min-width: 0; }
+.mp-apply { height: 38px; border-radius: 10px; border: 0; background: #e8a535; color: #160d04; font-weight: 800; cursor: pointer; }
+.mp-stats { display: flex; gap: 12px 28px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
+.mp-stats p { margin: 0; font-size: 12px; color: #a08060; }
+.mp-big { display: block; margin-top: 2px; font-size: 30px; font-weight: 800; color: #b9d49f; }
+.mp-small { display: block; margin-top: 2px; font-size: 22px; font-weight: 700; color: #f3a08c; }
+.mp-chip { margin-left: auto; display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(232,165,53,0.45); background: rgba(232,165,53,0.08); color: #e8a535; font-size: 12px; font-weight: 700; cursor: pointer; text-align: left; }
+.mp-chip span { color: #a08060; font-weight: 600; white-space: nowrap; }
+.mp-why { margin: -4px 0 16px; padding: 12px 14px; border-radius: 12px; background: rgba(232,165,53,0.06); border: 1px solid rgba(232,165,53,0.25); font-size: 13px; color: #d9c4a8; }
+.mp-why p { margin: 0 0 6px; }
+.mp-why .mp-about { margin: 0; font-size: 12px; color: #a08060; }
+@media (max-width: 767px) { .mp-chip { margin-left: 0; } .mp-pop { right: auto; left: 0; } }
+`;
+
 const PAGER_BUTTON = { ...CONTROL, padding: "6px 12px", fontSize: 12, cursor: "pointer" } as const;
 
 const pad = (h: number) => `${String(h).padStart(2, "0")}:00`;
@@ -100,6 +131,12 @@ export function MpesaScreen() {
   const [filter, setFilter] = useState("ALL");
   const [session, setSession] = useState("full");
   const [page, setPage] = useState(1);
+  // Calm header: one period button, warnings as one chip that explains itself.
+  const [preset, setPreset] = useState<string | null>("today");
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [about, setAbout] = useState("");
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [why, setWhy] = useState(false);
 
   const load = useCallback(async (from: string, to: string, session = "full") => {
     if (!from || !to || from > to) {
@@ -123,19 +160,19 @@ export function MpesaScreen() {
       const heldTotal = Number((report as { heldTotal?: number }).heldTotal) || 0;
       // A session narrows silently otherwise: a payment taken this afternoon
       // simply is not there, and the screen looks like a quiet day.
-      setNote(report.dataSource
+      const kes = (value: number) => `KES ${value.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
+      setAbout(report.dataSource
         + (session === "morning" ? ` Morning session only (${pad(hours.dayStartHour)}–${pad(hours.nightStartHour)}).`
           : session === "night" ? ` Night session only (${pad(hours.nightStartHour)}–${pad(hours.dayStartHour)}).`
             : " Full trading day.")
-        + " M-Pesa only — every other tender is in Financials & AI."
-        + (excluded
-          ? ` ⚠ ${excluded} payment(s) worth KES ${total.toLocaleString(undefined, { minimumFractionDigits: 2 })} fall outside this window.`
-          : "")
+        + " M-Pesa only — every other tender is in Financials & AI.");
+      setWarnings([
         // The one line that explains why a manager's screen disagrees with this
         // one: money settled here that has not reached the business yet.
-        + (heldCount
-          ? ` ⚠ ${heldCount} settlement(s) worth KES ${heldTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })} are still on this till and have not reached the business — no manager can see them yet.`
-          : ""));
+        ...(heldCount ? [`${heldCount} payment${heldCount === 1 ? "" : "s"} (${kes(heldTotal)}) still on this till|They were settled on this till but have not reached the business yet, so no manager can see them. They upload when this till is online.`] : []),
+        ...(excluded ? [`${excluded} outside this period|${excluded} payment(s) worth ${kes(total)} were received outside the dates and session chosen, so they are not counted here.`] : []),
+      ]);
+      setNote("");
     } catch {
       // Offline or signed out: show what this till itself recorded, narrowed to
       // the same period rather than silently showing everything.
@@ -149,6 +186,8 @@ export function MpesaScreen() {
         .map((row) => ({ ...row, status: "SUCCESS" }));
       mapped.sort((a, b) => timestamp(b.received_at) - timestamp(a.received_at));
       setRows(mapped);
+      setAbout("");
+      setWarnings([]);
       setNote("Offline: payments recorded on this till only.");
     }
   }, [hours]);
@@ -156,6 +195,16 @@ export function MpesaScreen() {
   useEffect(() => {
     void pullTradingHours().then(setHours).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!periodOpen) return;
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !(event.target as Element)?.closest?.(".mp-period-wrap")) setPeriodOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, [periodOpen]);
 
   useEffect(() => {
     void load(today.start, today.end);
@@ -203,77 +252,75 @@ export function MpesaScreen() {
 
   return (
     <div style={{ padding: 24, color: "var(--text-primary)", maxWidth: 1200, margin: "0 auto" }}>
-      <div style={{ display: "flex", gap: 20, marginBottom: 24, flexWrap: "wrap" }}>
-        <div style={{ background: "var(--bg-element)", border: "1px solid var(--border-color)", borderRadius: 8, padding: 16, minWidth: 200 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-secondary)", marginBottom: 8, letterSpacing: "0.5px" }}>TOTAL RECEIVED</div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: "var(--accent-green)" }} id="mpesa-total-success">{money(successTotal)}</div>
-        </div>
-        <div style={{ background: "var(--bg-element)", border: "1px solid var(--border-color)", borderRadius: 8, padding: 16, minWidth: 200 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-secondary)", marginBottom: 8, letterSpacing: "0.5px" }}>TOTAL CANCELLED/FAILED</div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: "var(--accent-rose)" }} id="mpesa-total-failed">{money(failedTotal)}</div>
+      <style>{STYLES}</style>
+      <div className="mp-head">
+        <h2>M-Pesa payments</h2>
+        <div className="mp-controls">
+          <div className="mp-seg" role="group" aria-label="Trading session">
+            {(["full", "morning", "night"] as const).map((option) => (
+              <button key={option} type="button" className={session === option ? "on" : ""} aria-pressed={session === option}
+                onClick={() => { setSession(option); void load(start, end, option); }}>
+                {option === "full" ? "Full day" : option === "morning" ? "Morning" : "Night"}
+              </button>
+            ))}
+          </div>
+          <div className="mp-period-wrap">
+            <button type="button" className="mp-period" aria-expanded={periodOpen} onClick={() => setPeriodOpen(!periodOpen)}>
+              {preset ? PRESETS[preset] : start === end ? start : `${start} – ${end}`}
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#e8a535" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+            {periodOpen && (
+              <div className="mp-pop">
+                <div className="mp-presets">
+                  {Object.entries(PRESETS).map(([key, label]) => (
+                    <button key={key} type="button" className={preset === key ? "on" : ""} onClick={() => {
+                      const range = quickFinancialPeriod(key as "today", new Date(), hours);
+                      setStart(range.start); setEnd(range.end); setPreset(key); setPeriodOpen(false);
+                      void load(range.start, range.end, session);
+                    }}>{label}</button>
+                  ))}
+                </div>
+                <label className="mp-custom">Custom
+                  <span>
+                    <input id="pay-start" type="date" value={start} aria-label="From" onChange={(event) => { setStart(event.target.value); setPreset(null); }} style={CONTROL} />
+                    <input id="pay-end" type="date" value={end} aria-label="To" onChange={(event) => { setEnd(event.target.value); setPreset(null); }} style={CONTROL} />
+                  </span>
+                </label>
+                <button type="button" className="mp-apply" onClick={() => { setPeriodOpen(false); void load(start, end, session); }}>Show these dates</button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
-        <label htmlFor="pay-start" style={{ fontSize: 13, color: "var(--text-secondary)" }}>From:</label>
-        <input id="pay-start" type="date" value={start} onChange={(event) => setStart(event.target.value)} style={CONTROL} />
-        <label htmlFor="pay-end" style={{ fontSize: 13, color: "var(--text-secondary)" }}>To:</label>
-        <input id="pay-end" type="date" value={end} onChange={(event) => setEnd(event.target.value)} style={CONTROL} />
-        <button type="button" onClick={() => void load(start, end, session)} style={{ ...CONTROL, background: "var(--accent)", color: "#000", fontWeight: 700, cursor: "pointer", border: "none" }}>
-          Load
-        </button>
-        {(["today", "yesterday", "week", "month"] as const).map((period) => (
-          <button
-            key={period}
-            type="button"
-            onClick={() => {
-              const range = quickFinancialPeriod(period, new Date(), hours);
-              setStart(range.start);
-              setEnd(range.end);
-              void load(range.start, range.end, session);
-            }}
-            style={{ ...PAGER_BUTTON, textTransform: "capitalize" }}
-          >
-            {period === "week" ? "Past week" : period === "month" ? "Past month" : period}
+      <div className="mp-stats">
+        <div><p>Received</p><strong className="mp-big" id="mpesa-total-success">{money(successTotal)}</strong></div>
+        <div><p>Failed</p><strong className="mp-small" id="mpesa-total-failed">{money(failedTotal)}</strong></div>
+        {warnings.length > 0 && (
+          <button type="button" className="mp-chip" aria-expanded={why} onClick={() => setWhy(!why)}>
+            ⚠ {warnings.map((w) => w.split("|")[0]).join(" · ")} <span>· {why ? "Hide" : "Why?"}</span>
           </button>
-        ))}
-        <span style={{ width: 1, alignSelf: "stretch", background: "var(--border-color)" }} />
-        {(["full", "morning", "night"] as const).map((option) => (
-          <button
-            key={option}
-            type="button"
-            onClick={() => {
-              setSession(option);
-              void load(start, end, option);
-            }}
-            style={{
-              ...PAGER_BUTTON,
-              textTransform: "capitalize",
-              background: session === option ? "var(--accent)" : PAGER_BUTTON.background,
-              color: session === option ? "#000" : PAGER_BUTTON.color,
-              fontWeight: session === option ? 700 : 400,
-            }}
-          >
-            {option === "full" ? "Full day" : option}
-          </button>
-        ))}
+        )}
       </div>
+      {why && warnings.length > 0 && (
+        <div className="mp-why" role="note">
+          {warnings.map((w) => <p key={w}>{w.split("|")[1]}</p>)}
+          <p className="mp-about">{about}</p>
+        </div>
+      )}
 
       <div style={{ background: "var(--bg-element)", border: "1px solid var(--border-color)", borderRadius: 8, overflow: "hidden" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 16, borderBottom: "1px solid var(--border-color)", gap: 12, flexWrap: "wrap" }}>
-          <div style={{ fontWeight: 700, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ color: "#F59E0B" }}>📱</span> M-Pesa Payments
-          </div>
-          <div style={{ display: "flex", gap: 12 }}>
-            <div style={{ position: "relative" }}>
+          <div style={{ display: "flex", gap: 12, flex: 1, flexWrap: "wrap" }}>
+            <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
               <span style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }}>🔍</span>
               <input
                 type="text"
                 id="mpesa-search"
-                placeholder="Search order, invoice, reference, staff..."
+                placeholder="Search invoice, code or staff"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                style={{ ...CONTROL, padding: "8px 12px 8px 32px", width: 280 }}
+                style={{ ...CONTROL, padding: "8px 12px 8px 32px", width: "100%", boxSizing: "border-box" }}
               />
             </div>
             <select
@@ -292,7 +339,7 @@ export function MpesaScreen() {
           </div>
         </div>
 
-        <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-secondary)", borderBottom: "1px solid var(--border-color)" }} role="status">
+        <div style={{ padding: note ? "10px 16px" : 0, fontSize: 12, color: "var(--text-secondary)", borderBottom: note ? "1px solid var(--border-color)" : 0 }} role="status">
           {note}
         </div>
 

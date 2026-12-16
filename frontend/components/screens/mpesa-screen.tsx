@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPeriodPicker } from "@/ui/period-picker";
 
 import { db } from "@/db/schema";
 import { loadFinancialSnapshot } from "@/services/financial-data";
@@ -65,16 +66,6 @@ const STYLES = `
 .mp-seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: #0f0a06; border: 1px solid rgba(180,120,60,0.18); }
 .mp-seg button { height: 32px; padding: 0 12px; border-radius: 9px; border: 0; background: transparent; color: #a08060; font-size: 12px; font-weight: 700; cursor: pointer; }
 .mp-seg button.on { background: #2b1d10; color: #f5ece0; }
-.mp-period-wrap { position: relative; }
-.mp-period { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid rgba(232,165,53,0.45); background: #1a1008; color: #f5ece0; font-size: 13px; font-weight: 700; cursor: pointer; }
-.mp-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: 300px; display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 16px; background: #1a1008; border: 1px solid rgba(232,165,53,0.3); box-shadow: 0 20px 50px rgba(0,0,0,0.55); }
-.mp-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.mp-presets button { height: 36px; border-radius: 9px; border: 1px solid rgba(180,120,60,0.25); background: transparent; color: #d9c4a8; font-size: 12px; font-weight: 700; cursor: pointer; }
-.mp-presets button.on { background: #e8a535; border-color: #e8a535; color: #160d04; }
-.mp-custom { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #a08060; }
-.mp-custom span { display: flex; gap: 6px; }
-.mp-custom input { flex: 1; min-width: 0; }
-.mp-apply { height: 38px; border-radius: 10px; border: 0; background: #e8a535; color: #160d04; font-weight: 800; cursor: pointer; }
 .mp-stats { display: flex; gap: 12px 28px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
 .mp-stats p { margin: 0; font-size: 12px; color: #a08060; }
 .mp-big { display: block; margin-top: 2px; font-size: 30px; font-weight: 800; color: #b9d49f; }
@@ -84,7 +75,7 @@ const STYLES = `
 .mp-why { margin: -4px 0 16px; padding: 12px 14px; border-radius: 12px; background: rgba(232,165,53,0.06); border: 1px solid rgba(232,165,53,0.25); font-size: 13px; color: #d9c4a8; }
 .mp-why p { margin: 0 0 6px; }
 .mp-why .mp-about { margin: 0; font-size: 12px; color: #a08060; }
-@media (max-width: 767px) { .mp-chip { margin-left: 0; } .mp-pop { right: auto; left: 0; } }
+@media (max-width: 767px) { .mp-chip { margin-left: 0; } .mp-controls { width: 100%; } }
 `;
 
 const PAGER_BUTTON = { ...CONTROL, padding: "6px 12px", fontSize: 12, cursor: "pointer" } as const;
@@ -132,8 +123,9 @@ export function MpesaScreen() {
   const [session, setSession] = useState("full");
   const [page, setPage] = useState(1);
   // Calm header: one period button, warnings as one chip that explains itself.
-  const [preset, setPreset] = useState<string | null>("today");
-  const [periodOpen, setPeriodOpen] = useState(false);
+  const pickerSlot = useRef<HTMLDivElement>(null);
+  // The picker lives outside React; it always calls the latest load and session.
+  const onPeriod = useRef<(period: { from: string; to: string }) => void>(() => {});
   const [about, setAbout] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [why, setWhy] = useState(false);
@@ -196,15 +188,18 @@ export function MpesaScreen() {
     void pullTradingHours().then(setHours).catch(() => {});
   }, []);
 
+onPeriod.current = ({ from, to }) => { setStart(from); setEnd(to); void load(from, to, session); };
+
   useEffect(() => {
-    if (!periodOpen) return;
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !(event.target as Element)?.closest?.(".mp-period-wrap")) setPeriodOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
-  }, [periodOpen]);
+    const picker = createPeriodPicker({
+      presets: Object.entries(PRESETS),
+      resolve: (key: string) => { const r = quickFinancialPeriod(key as "today", new Date(), cachedTradingHours()); return { from: r.start, to: r.end }; },
+      value: { preset: "today" }, align: "right",
+      onChange: (period: { from: string; to: string }) => onPeriod.current(period),
+    });
+    pickerSlot.current?.replaceChildren(picker.el);
+    return () => picker.dispose();
+  }, []);
 
   useEffect(() => {
     void load(today.start, today.end);
@@ -264,32 +259,7 @@ export function MpesaScreen() {
               </button>
             ))}
           </div>
-          <div className="mp-period-wrap">
-            <button type="button" className="mp-period" aria-expanded={periodOpen} onClick={() => setPeriodOpen(!periodOpen)}>
-              {preset ? PRESETS[preset] : start === end ? start : `${start} – ${end}`}
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#e8a535" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-            </button>
-            {periodOpen && (
-              <div className="mp-pop">
-                <div className="mp-presets">
-                  {Object.entries(PRESETS).map(([key, label]) => (
-                    <button key={key} type="button" className={preset === key ? "on" : ""} onClick={() => {
-                      const range = quickFinancialPeriod(key as "today", new Date(), hours);
-                      setStart(range.start); setEnd(range.end); setPreset(key); setPeriodOpen(false);
-                      void load(range.start, range.end, session);
-                    }}>{label}</button>
-                  ))}
-                </div>
-                <label className="mp-custom">Custom
-                  <span>
-                    <input id="pay-start" type="date" value={start} aria-label="From" onChange={(event) => { setStart(event.target.value); setPreset(null); }} style={CONTROL} />
-                    <input id="pay-end" type="date" value={end} aria-label="To" onChange={(event) => { setEnd(event.target.value); setPreset(null); }} style={CONTROL} />
-                  </span>
-                </label>
-                <button type="button" className="mp-apply" onClick={() => { setPeriodOpen(false); void load(start, end, session); }}>Show these dates</button>
-              </div>
-            )}
-          </div>
+          <div ref={pickerSlot} />
         </div>
       </div>
 

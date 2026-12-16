@@ -313,3 +313,59 @@ a.brc-item { text-decoration: none; }
   .br-row-unclaimed { grid-template-columns: 1fr auto; }
   .br-bar { border-radius: 16px; }
 }
+
+/* Period picker, ported from Mamazone's admin Finance (period-picker.js) */
+.pp { position: relative; display: inline-block; }
+.pp-button { display: inline-flex; align-items: center; gap: 11px; min-height: 48px; padding: 6px 14px; border: 1px solid rgba(232, 165, 53, 0.45); border-radius: 12px; background: #1a1008; color: #f5ece0; text-align: left; cursor: pointer; font-family: var(--font-main); }
+.pp-button > svg:first-child { color: #e8a535; }
+.pp-button > span { display: grid; flex: 1; }
+.pp-button strong { font-size: 14px; font-weight: 700; }
+.pp-button small { font-size: 12px; color: #a08060; }
+.pp-button:hover, .pp-button[aria-expanded="true"] { border-color: #e8a535; }
+.pp-panel { position: absolute; z-index: 60; top: calc(100% + 6px); left: 0; display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1fr); gap: 22px; width: min(680px, calc(100vw - 40px)); padding: 18px 20px; border: 1px solid rgba(232, 165, 53, 0.3); border-radius: 16px; background: #1a1008; color: #f5ece0; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55); box-sizing: border-box; font-family: var(--font-main); }
+.pp-right .pp-panel { left: auto; right: 0; }
+.pp-options { list-style: none; margin: 0; padding: 0 16px 0 0; border-right: 1px solid rgba(180, 120, 60, 0.2); }
+.pp-options li + li { border-top: 1px solid rgba(180, 120, 60, 0.14); }
+.pp-options button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: #f5ece0; text-align: left; cursor: pointer; font-family: inherit; }
+.pp-options button > span { display: grid; flex: 1; }
+.pp-options button > svg { flex: none; color: #a08060; }
+.pp-options strong { font-size: 14px; font-weight: 600; }
+.pp-options small { font-size: 12px; color: #a08060; }
+.pp-options button:hover { background: rgba(232, 165, 53, 0.08); }
+.pp-options button[aria-pressed="true"] { background: rgba(232, 165, 53, 0.16); }
+.pp-options button[aria-pressed="true"] > svg { color: #e8a535; }
+.pp-calendar { display: grid; align-content: start; gap: 10px; min-width: 0; margin: 0; }
+.pp-back { display: none; align-items: center; gap: 4px; justify-self: start; min-height: 40px; padding: 0 4px; border: 0; background: none; color: #f5ece0; font: 600 13px var(--font-main); cursor: pointer; }
+.pp-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pp-dates label, .pp-field { display: grid; gap: 5px; min-width: 0; font-size: 12px; color: #a08060; }
+.pp-dates input, .pp-field input { min-width: 0; width: 100%; box-sizing: border-box; min-height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(180, 120, 60, 0.3); background: #0f0a06; color: #f5ece0; font: 13px var(--font-main); color-scheme: dark; }
+.pp-monthnav { display: flex; align-items: center; justify-content: space-between; }
+.pp-monthnav strong { font-size: 14px; font-weight: 600; }
+.pp-monthnav button { display: grid; width: 40px; height: 40px; place-items: center; border: 0; border-radius: 50%; background: none; color: #f5ece0; cursor: pointer; }
+.pp-monthnav button:hover { background: rgba(232, 165, 53, 0.1); }
+.pp-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px 0; }
+.pp-grid > span { padding: 5px 0; font-size: 11px; color: #a08060; text-align: center; }
+.pp-grid button { display: grid; min-width: 0; min-height: 38px; padding: 0; place-items: center; border: 0; background: transparent; color: #f5ece0; font: 13px var(--font-main); font-variant-numeric: tabular-nums; cursor: pointer; }
+.pp-grid button span { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 50%; }
+.pp-grid button[data-outside="true"] { color: #6e5a44; }
+.pp-grid button[data-in-range="true"] { background: rgba(232, 165, 53, 0.16); }
+.pp-grid button[data-edge="true"] { background: none; }
+.pp-grid button[data-start="true"] { background: linear-gradient(to right, transparent 50%, rgba(232, 165, 53, 0.16) 50%); }
+.pp-grid button[data-end="true"] { background: linear-gradient(to right, rgba(232, 165, 53, 0.16) 50%, transparent 50%); }
+.pp-grid button[data-edge="true"] span { background: #e8a535; color: #160d04; font-weight: 700; }
+.pp-grid button[aria-current="date"]:not([data-edge="true"]) span { box-shadow: inset 0 0 0 1px #a08060; }
+.pp-grid button:hover:not([data-edge="true"]) span { background: rgba(232, 165, 53, 0.12); }
+.pp-grid button:focus-visible { outline: 2px solid #e8a535; outline-offset: -2px; border-radius: 8px; }
+.pp-note { margin: 0; font-size: 12px; color: #a08060; }
+.pp-apply { min-height: 44px; border: 0; border-radius: 12px; background: linear-gradient(135deg, #e8a535 0%, #c8822a 100%); color: #160d04; font: 800 14px var(--font-main); cursor: pointer; }
+.pp-apply:disabled { opacity: 0.45; cursor: not-allowed; }
+@media (max-width: 900px) {
+  .pp-panel { grid-template-columns: 1fr; width: min(400px, calc(100vw - 40px)); }
+  .pp-options { padding: 0; border-right: 0; }
+  .pp-back { display: inline-flex; }
+  .pp-panel[data-mode="presets"] .pp-calendar, .pp-panel:not([data-mode="presets"]) .pp-options { display: none; }
+}
+@media (max-width: 767px) {
+  .pp, .pp-button { width: 100%; }
+  .pp-panel { position: fixed; inset: auto 12px calc(12px + env(safe-area-inset-bottom, 0px)) 12px; width: auto; max-height: calc(100dvh - 100px); overflow-y: auto; overscroll-behavior: contain; z-index: 4000; }
+}

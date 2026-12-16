@@ -7,6 +7,15 @@ const MAX_REVIEW_BILLS = 20;
 const TONE = { PAID_VERIFIED: '#3fb950', RECORDED_UNVERIFIED: '#e8a535', PENDING_VERIFICATION: '#e8a535', PARTIALLY_PAID: '#e8a535',
   UNPAID: '#c7b299', FAILED: '#f85149', DUPLICATE_BILL: '#f85149', NEEDS_REVIEW: '#f85149', VOIDED: '#8b949e' };
 const when = iso => (iso ? new Date(iso).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' }) : 'Not recorded');
+const clock = t => new Date(t).toLocaleTimeString('en-KE', { timeZone: 'Africa/Nairobi', hour: '2-digit', minute: '2-digit' });
+const dayKey = t => new Date(t).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi' });
+/** 20:41 today, Yesterday, or 12 Dec. */
+const short = (iso) => {
+  if (!iso) return '—';
+  if (dayKey(iso) === dayKey(Date.now())) return clock(iso);
+  if (dayKey(iso) === dayKey(Date.now() - 86_400_000)) return 'Yesterday';
+  return new Date(iso).toLocaleDateString('en-KE', { timeZone: 'Africa/Nairobi', day: 'numeric', month: 'short' });
+};
 const newRequestId = () => `review-${globalThis.crypto.randomUUID()}`;
 
 /**
@@ -27,35 +36,32 @@ export class BillResolutionPanel {
   }
 
   render() {
+    const unclaimedTab = this.canCorrect() && this.loadUnclaimed;
     this.container.innerHTML = `
-      <div class="fin-surface-header"><div class="fin-surface-title">
-        <h2>Bill Resolution &amp; Receipts</h2>
-        <p>Search by invoice number, M-Pesa code, table or the customer's full phone number. Searches every loaded bill, not just the period above. Only <strong>Actions</strong> on an open bill (owner or manager) changes a bill or payment.</p>
-      </div></div>
-      <div id="br-status" role="status" style="margin:6px 0 10px;font-size:13px;"></div>
-      <form id="br-search" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <div class="fin-search-box" style="flex:1;min-width:220px;"><span>🔍</span>
-          <input type="search" id="br-query" placeholder="INV-…, M-Pesa code, table, or phone" aria-label="Search bills" /></div>
-        <button type="submit" class="fin-dark-btn">Search</button>
-        <button type="button" class="fin-dark-btn" id="br-refresh">Refresh records</button>
-        ${this.canCorrect() && this.loadUnclaimed ? '<button type="button" class="fin-dark-btn" id="br-unclaimed-btn" aria-expanded="false" aria-controls="br-unclaimed">Unclaimed M-Pesa</button>' : ''}
-      </form>
-      <section id="br-unclaimed" hidden style="margin:0 0 12px;"></section>
-      <div id="br-results" style="overflow-x:auto;"></div>
-      <div id="br-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;">
-        <span id="br-selected" style="color:#c7b299;font-size:13px;">No bills selected</span>
-        <button type="button" class="fin-dark-btn" data-br-doc="receipt">Preview receipt / statement</button>
-        <button type="button" class="fin-dark-btn" data-br-doc="payment_request">Preview payment request</button>
+      <div class="br-head">
+        <h2>Bill Resolution</h2>
+        ${unclaimedTab ? `<div class="br-tabs" role="tablist">
+          <button type="button" role="tab" class="br-tab on" data-br-tab="find" aria-selected="true">Find a bill</button>
+          <button type="button" role="tab" class="br-tab" data-br-tab="unclaimed" aria-selected="false" id="br-unclaimed-btn">Unclaimed M-Pesa <span id="br-unclaimed-count"></span></button>
+        </div>` : ''}
+        <button type="button" class="br-updated" id="br-refresh" title="Refresh records">Loading… <span aria-hidden="true">↻</span></button>
       </div>
-      <form id="br-review" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;margin:0 0 12px;padding:10px;border:1px dashed rgba(200,130,42,0.35);border-radius:10px;">
-        <strong style="width:100%;font-size:13px;">Manager review of the selected bills <span style="font-weight:400;color:#a89074;">— a note for the record. It does not change any bill, payment or balance.</span></strong>
-        <label style="font-size:13px;">Outcome
-          <select id="br-outcome" required style="margin-left:6px;"><option value="">Choose…</option>
-            ${Object.entries(REVIEW_OUTCOMES).map(([value, label]) => `<option value="${e(value)}">${e(label)}</option>`).join('')}</select></label>
-        <textarea id="br-note" maxlength="500" rows="2" placeholder="What you checked (max 500 characters). Phone numbers are hidden automatically." aria-label="Review note" style="flex:1;min-width:240px;font:inherit;font-size:13px;background:#140d07;color:#f5ece0;border:1px solid rgba(200,130,42,0.3);border-radius:8px;padding:8px;"></textarea>
-        <button type="submit" class="fin-dark-btn" id="br-review-submit">Record review</button>
-        <div id="br-review-status" role="status" style="width:100%;font-size:13px;"></div>
-      </form>
+      <div id="br-status" role="status"></div>
+      <div id="br-find">
+        <form id="br-search" class="br-search" role="search">
+          <span aria-hidden="true">🔍</span>
+          <input type="search" id="br-query" placeholder="Invoice, M-Pesa code, table or phone" aria-label="Search bills" autocomplete="off" />
+        </form>
+        <div id="br-results"></div>
+      </div>
+      <section id="br-unclaimed" hidden></section>
+      <div id="br-bar" class="br-bar" hidden role="region" aria-label="Selected bills">
+        <strong id="br-selected"></strong>
+        <button type="button" data-br-doc="receipt">Receipt</button>
+        <button type="button" data-br-doc="payment_request">Payment request</button>
+        <button type="button" id="br-review-open">Add review note</button>
+        <button type="button" id="br-clear" aria-label="Clear selection">×</button>
+      </div>
       <div id="br-detail"></div>
       <dialog id="br-preview" aria-label="Document preview" style="width:min(820px,96vw);height:92vh;padding:0;border-radius:12px;border:1px solid #444;">
         <div style="display:flex;flex-direction:column;height:100%;">
@@ -70,8 +76,12 @@ export class BillResolutionPanel {
       </dialog>`;
     const $ = sel => this.container.querySelector(sel);
     $('#br-search').addEventListener('submit', (event) => { event.preventDefault(); this.search($('#br-query').value); });
+    $('#br-query').addEventListener('input', () => this.search($('#br-query').value));
     $('#br-refresh').addEventListener('click', () => this.refreshRecords());
-    $('#br-unclaimed-btn')?.addEventListener('click', () => void this.toggleUnclaimed());
+    this.container.querySelectorAll('[data-br-tab]').forEach(tab => tab.addEventListener('click', () => this.showTab(tab.dataset.brTab)));
+    if (unclaimedTab) void this.countUnclaimed();
+    $('#br-clear').addEventListener('click', () => { this.selected.clear(); this.search(this.query); });
+    $('#br-review-open').addEventListener('click', () => this.openReview());
     $('#br-unclaimed').addEventListener('click', (event) => {
       const code = event.target.closest('[data-unclaimed]')?.dataset.unclaimed;
       if (code) this.useUnclaimed(this.unclaimed.find(row => row.code === code));
@@ -83,7 +93,12 @@ export class BillResolutionPanel {
       this.renderSelection();
     });
     $('#br-results').addEventListener('click', (event) => {
+      if (event.target.closest('[data-br-pick], .br-pick')) return;
       const id = event.target.closest('[data-br-detail]')?.dataset.brDetail;
+      if (id) { this.renderDetail(id); $('#br-detail').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    });
+    $('#br-results').addEventListener('keydown', (event) => {
+      const id = event.key === 'Enter' && !event.target.closest('.br-pick') && event.target.closest('[data-br-detail]')?.dataset.brDetail;
       if (id) this.renderDetail(id);
     });
     bindActionMenus($('#br-detail'));
@@ -92,7 +107,6 @@ export class BillResolutionPanel {
       if (kind) this.openCorrection(kind);
     });
     this.container.querySelectorAll('[data-br-doc]').forEach(btn => btn.addEventListener('click', () => this.preview(btn.dataset.brDoc)));
-    $('#br-review').addEventListener('submit', (event) => { event.preventDefault(); void this.recordReview(); });
     $('#br-close').addEventListener('click', () => $('#br-preview').close());
     $('#br-print').addEventListener('click', () => $('#br-frame').contentWindow?.print());
     // Some tablet browsers print the whole app instead of a frame; a page of its own prints and shares cleanly.
@@ -145,24 +159,19 @@ export class BillResolutionPanel {
     if (input && input.value !== this.query) input.value = this.query;
     this.results = searchBills(this.bills || [], this.query);
     const el = this.container.querySelector('#br-results');
-    if (!this.query.trim()) { el.innerHTML = ''; this.renderSelection(); return; }
+    if (!this.query.trim()) { el.innerHTML = '<p class="br-hint">Type an invoice number, M-Pesa code, table or the customer\'s full phone number. Every loaded bill is searched.</p>'; this.renderSelection(); return; }
     // An empty result before the ledger arrives would read as "no such bill".
-    if (!this.loadedRecords) { el.innerHTML = '<p style="color:#a89074;">Records are still loading…</p>'; return; }
-    el.innerHTML = '<table class="fin-clean-table"><thead><tr><th></th><th>INVOICE</th><th>TABLE</th><th>OPENED</th><th>STAFF</th><th>TOTAL</th><th>PAID</th><th>OUTSTANDING</th><th>LEDGER STATUS</th><th>MANAGER REVIEW</th><th></th></tr></thead><tbody>'
-      + this.results.map((b) => {
-        const latest = this.reviews.get(b.id)?.[0];
-        return `<tr data-br-row="${e(b.id)}">
-        <td><input type="checkbox" data-br-pick="${e(b.id)}" aria-label="Select ${e(b.invoiceNumber)}" ${this.selected.has(b.id) ? 'checked' : ''} style="width:18px;height:18px;accent-color:#e8a535;"></td>
-        <td class="fin-ref-code">${e(b.invoiceNumber)}</td><td>${e(b.tableNumber || '—')}</td><td>${e(when(b.soldAt))}</td>
-        <td>${e(this.staffName(b.staffId))}</td><td>${e(money(b.totalMinor))}</td><td>${e(money(b.paidMinor))}</td><td>${e(money(b.outstandingMinor))}</td>
-        <td data-br-state="${e(b.state)}"><strong style="color:${TONE[b.state]};">${e(BILL_STATES[b.state])}</strong>
-          ${b.reasons.map(r => `<div style="font-size:12px;color:#f0a8a3;">${e(r)}</div>`).join('')}
-          ${b.duplicates.length ? `<div style="font-size:12px;color:#f0a8a3;">Possible duplicate of ${e(b.duplicates.join(', '))}</div>` : ''}</td>
-        <td style="font-size:12px;color:#c7b299;">${latest ? `Note: ${e(latest.outcome)}<div>${e(when(latest.at))}</div>` : '—'}</td>
-        <td><button type="button" class="fin-dark-btn" data-br-detail="${e(b.id)}">Timeline</button></td></tr>`;
-      }).join('')
-      + (this.results.length ? '' : `<tr><td colspan="11" data-br-empty style="text-align:center;color:#a89074;padding:20px;">${e(this.emptyMessage())}</td></tr>`)
-      + '</tbody></table>';
+    if (!this.loadedRecords) { el.innerHTML = '<p class="br-hint">Records are still loading…</p>'; return; }
+    el.innerHTML = this.results.length ? `<div class="br-list" role="table" aria-label="Bills">
+        <div class="br-row br-row-head" role="row"><span></span><span>INVOICE</span><span>TABLE</span><span>STAFF · TIME</span><span>TOTAL</span><span>STATUS</span><span></span></div>
+        ${this.results.map((b) => `<div class="br-row" role="row" data-br-row="${e(b.id)}" data-br-detail="${e(b.id)}" tabindex="0">
+          <label class="br-pick"><input type="checkbox" data-br-pick="${e(b.id)}" aria-label="Select ${e(b.invoiceNumber)}" ${this.selected.has(b.id) ? 'checked' : ''}></label>
+          <span class="fin-ref-code">${e(b.invoiceNumber)}</span><span>${e(b.tableNumber ? `Table ${b.tableNumber}` : '—')}</span>
+          <span>${e(this.staffName(b.staffId))} · ${e(short(b.soldAt))}</span><span>${e(money(b.totalMinor))}</span>
+          <span data-br-state="${e(b.state)}" class="br-pill" style="color:${TONE[b.state]};">${e(BILL_STATES[b.state])}</span><span aria-hidden="true" class="br-chev">›</span>
+        </div>`).join('')}
+      </div><p class="br-hint">Click a bill to see its timeline and Actions.</p>`
+      : `<p data-br-empty class="br-hint">${e(this.emptyMessage())}</p>`;
     this.renderSelection();
   }
 
@@ -170,9 +179,9 @@ export class BillResolutionPanel {
     const records = this.loadedRecords;
     const el = this.container.querySelector('#br-status');
     const problem = this.documentProblem();
-    el.innerHTML = records
-      ? `<span style="color:#c7b299;">Records loaded ${e(when(new Date(records.loadedAt).toISOString()))}.</span>${problem ? ` <strong data-br-problem style="color:#e8a535;">${e(problem)}</strong>` : ''}<div id="br-error" data-br-error role="alert" style="color:#f0a8a3;margin-top:6px;"></div>`
-      : '<span style="color:#c7b299;">Loading records…</span><div id="br-error" data-br-error role="alert"></div>';
+    const refresh = this.container.querySelector('#br-refresh');
+    refresh.innerHTML = `${records ? `Updated ${e(clock(records.loadedAt))}` : 'Loading…'} <span aria-hidden="true">↻</span>`;
+    el.innerHTML = `${problem ? `<strong data-br-problem class="br-problem">${e(problem)}</strong>` : ''}<div id="br-error" data-br-error role="alert"></div>`;
   }
 
   /** Why a document cannot be issued from what is on screen, or '' when it can. */
@@ -184,14 +193,15 @@ export class BillResolutionPanel {
   emptyMessage() {
     const partial = !this.loadedRecords?.complete || this.refreshFailedAt;
     if (!this.bills.length) {
-      return partial ? 'No bills loaded: the last refresh was offline or incomplete. Refresh records when the connection is back.' : "There are no bills in this business's records yet.";
+      return partial ? 'No bills loaded: the last refresh was offline or incomplete. Tap Updated ↻ when the connection is back.' : "There are no bills in this business's records yet.";
     }
-    return partial ? 'No bills match in the records that loaded. The last refresh was incomplete, so some bills may be missing.' : 'No bills match. Check the spelling, or Refresh records.';
+    return partial ? 'No bills match in the records that loaded. The last refresh was incomplete, so some bills may be missing.' : 'No bills match. Check the spelling, or tap Updated ↻ to refresh.';
   }
 
   renderSelection() {
     const n = this.selected.size;
-    this.container.querySelector('#br-selected').textContent = n ? `${n} bill${n === 1 ? '' : 's'} selected` : 'No bills selected';
+    this.container.querySelector('#br-selected').textContent = `${n} bill${n === 1 ? '' : 's'} selected`;
+    this.container.querySelector('#br-bar').hidden = n === 0;
   }
 
   renderDetail(id) {
@@ -207,6 +217,8 @@ export class BillResolutionPanel {
           <span class="fin-ref-code">${e(bill.invoiceNumber)}</span>
           <h3 style="margin:0;font-family:var(--font-display);font-size:26px;">${e(money(bill.totalMinor))} <span style="font:600 13px var(--font-main);color:#a89074;">paid ${e(money(bill.paidMinor))} · owes ${e(money(bill.outstandingMinor))}</span></h3>
           <span style="font-size:13px;color:#c7b299;">${e(bill.tableNumber ? `Table ${bill.tableNumber}` : 'No table')} · ${e(this.staffName(bill.staffId))} · ${e(when(bill.soldAt))}</span>
+          ${bill.reasons.map(r => `<span style="font-size:12px;color:#f0a8a3;">${e(r)}</span>`).join('')}
+          ${bill.duplicates.length ? `<span style="font-size:12px;color:#f0a8a3;">Possible duplicate of ${e(bill.duplicates.join(', '))}</span>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <span style="padding:7px 12px;border-radius:999px;border:1px solid currentColor;font-size:12px;font-weight:800;color:${TONE[bill.state]};">${e(BILL_STATES[bill.state])}</span>
@@ -265,23 +277,46 @@ export class BillResolutionPanel {
     return actionsMenuHtml({ id: bill.id, title: `Correct ${bill.invoiceNumber}`, items: billCorrectionItems(), note: 'Owner and Manager only · every correction is audited' });
   }
 
-  /** Money Safaricom confirmed that no bill has used up (owner/manager; read-only). */
-  async toggleUnclaimed() {
-    const button = this.container.querySelector('#br-unclaimed-btn');
-    const el = this.container.querySelector('#br-unclaimed');
-    if (!el.hidden) { el.hidden = true; button.setAttribute('aria-expanded', 'false'); return; }
-    el.hidden = false; button.setAttribute('aria-expanded', 'true');
-    el.innerHTML = '<p style="color:#a89074;font-size:13px;">Checking M-Pesa…</p>';
+  showTab(tab) {
+    const unclaimed = tab === 'unclaimed';
+    this.container.querySelectorAll('[data-br-tab]').forEach(btn => {
+      const on = btn.dataset.brTab === tab;
+      btn.classList.toggle('on', on); btn.setAttribute('aria-selected', String(on));
+    });
+    this.container.querySelector('#br-find').hidden = unclaimed;
+    this.container.querySelector('#br-detail').hidden = unclaimed;
+    this.container.querySelector('#br-unclaimed').hidden = !unclaimed;
+    if (unclaimed) void this.renderUnclaimed();
+  }
+
+  /** The count on the tab; the list itself loads when the tab opens. */
+  async countUnclaimed() {
     try {
-      const { rows, days } = await this.loadUnclaimed();
+      this.unclaimedLoad = this.loadUnclaimed();
+      const { rows } = await this.unclaimedLoad;
+      const count = this.container.querySelector('#br-unclaimed-count');
+      if (count) count.textContent = rows.length ? `(${rows.length})` : '';
+    } catch { /* the tab says so when opened */ }
+  }
+
+  /** Money Safaricom confirmed that no bill has used up (owner/manager; read-only). */
+  async renderUnclaimed() {
+    const el = this.container.querySelector('#br-unclaimed');
+    el.innerHTML = '<p class="br-hint">Checking M-Pesa…</p>';
+    try {
+      const { rows, days } = await (this.unclaimedLoad || this.loadUnclaimed());
+      this.unclaimedLoad = null;
       this.unclaimed = rows;
-      el.innerHTML = `<h3 style="margin:0 0 4px;font-size:15px;">Unclaimed M-Pesa <span style="font-weight:400;color:#a89074;font-size:12px;">— paid into the till in the last ${e(days)} days, not (fully) on a bill</span></h3>
-        ${rows.length ? `<table class="fin-clean-table"><thead><tr><th>RECEIVED</th><th>CODE</th><th>AMOUNT</th><th>ON BILLS</th><th>LEFT</th><th>PAYER</th><th></th></tr></thead><tbody>
-          ${rows.map(r => `<tr><td>${e(when(r.receivedAt))}</td><td class="fin-ref-code">${e(r.code)}</td><td>${e(money(r.amountMinor))}</td><td>${e(money(r.usedMinor))}</td>
-            <td><strong style="color:#e8a535;">${e(money(r.leftMinor))}</strong></td><td>${e(r.payer || '—')}</td>
-            <td><button type="button" class="fin-dark-btn" data-unclaimed="${e(r.code)}">Use on a bill</button></td></tr>`).join('')}</tbody></table>`
-          : '<p style="color:#b9d49f;font-size:13px;">Nothing unclaimed: every M-Pesa payment is on a bill.</p>'}`;
+      const count = this.container.querySelector('#br-unclaimed-count');
+      if (count) count.textContent = rows.length ? `(${rows.length})` : '';
+      el.innerHTML = `<p class="br-hint">Paid into the till in the last ${e(days)} days and not (fully) on a bill.</p>
+        ${rows.length ? `<div class="br-list">${rows.map(r => `<div class="br-row br-row-unclaimed">
+            <span class="fin-ref-code">${e(r.code)}</span><span>${e(short(r.receivedAt))}</span><span>${e(r.payer || '—')}</span>
+            <span><strong style="color:#e8a535;">${e(money(r.leftMinor))}</strong>${r.usedMinor ? ` <small style="color:#a89074;">of ${e(money(r.amountMinor))}</small>` : ''}</span>
+            <button type="button" class="fin-dark-btn" data-unclaimed="${e(r.code)}">Use on a bill</button></div>`).join('')}</div>`
+          : '<p class="br-hint" style="color:#b9d49f;">Nothing unclaimed: every M-Pesa payment is on a bill.</p>'}`;
     } catch (error) {
+      this.unclaimedLoad = null;
       el.innerHTML = `<p role="alert" style="color:#f0a8a3;font-size:13px;">Unclaimed M-Pesa could not be loaded: ${e(error.message || 'try again')}</p>`;
     }
   }
@@ -351,29 +386,33 @@ export class BillResolutionPanel {
     }
   }
 
-  async recordReview() {
-    const $ = sel => this.container.querySelector(sel);
-    const status = $('#br-review-status');
+  /** A manager's note on the selected bills. It never changes a bill, payment or balance. */
+  openReview() {
     const saleIds = [...this.selected].sort();
-    const payload = { saleIds, outcome: $('#br-outcome').value, note: $('#br-note').value.trim() };
-    if (!saleIds.length || saleIds.length > MAX_REVIEW_BILLS) { status.textContent = `Select between 1 and ${MAX_REVIEW_BILLS} bills to review.`; return; }
-    if (!payload.outcome) { status.textContent = 'Choose an outcome.'; return; }
-    // A retry of the same review reuses its request id, so a dropped connection cannot record it twice.
-    const key = JSON.stringify(payload);
-    if (this.pendingReview?.key !== key) this.pendingReview = { key, requestId: newRequestId() };
-    $('#br-review-submit').disabled = true;
-    status.textContent = 'Recording…';
-    try {
-      await this.submitReview({ ...payload, requestId: this.pendingReview.requestId });
-      this.pendingReview = null;
-      $('#br-note').value = '';
-      $('#br-outcome').value = '';
-      await this.refreshReviews();
-      status.textContent = `Review recorded for ${saleIds.length} bill${saleIds.length === 1 ? '' : 's'}. Ledger status unchanged.`;
-    } catch (error) {
-      status.textContent = `Review not recorded: ${error.message}`;
-    } finally {
-      $('#br-review-submit').disabled = false;
+    if (!saleIds.length || saleIds.length > MAX_REVIEW_BILLS) {
+      this.container.querySelector('#br-error').textContent = `Select between 1 and ${MAX_REVIEW_BILLS} bills to review.`;
+      return;
     }
+    const names = this.bills.filter(b => this.selected.has(b.id)).map(b => b.invoiceNumber);
+    openSheet({
+      icon: ICONS.doc, title: 'Add review note', sub: 'A note for the record. It does not change any bill, payment or balance.',
+      chip: names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '),
+      body: `<label class="brc-label">Outcome<select class="brc-field" name="outcome" required><option value="">Choose…</option>
+          ${Object.entries(REVIEW_OUTCOMES).map(([value, label]) => `<option value="${e(value)}">${e(label)}</option>`).join('')}</select></label>
+        <label class="brc-label">What you checked <small>Max 500 characters. Phone numbers are hidden automatically.</small>
+          <textarea class="brc-field" name="note" maxlength="500" rows="3" style="padding:10px 12px;"></textarea></label>`,
+      confirmLabel: 'Record review', cancelLabel: 'Cancel',
+      read: (f) => (f.elements.outcome.value ? { outcome: f.elements.outcome.value, note: f.elements.note.value.trim() } : { error: 'Choose an outcome.' }),
+      submit: async ({ outcome, note }) => {
+        const payload = { saleIds, outcome, note };
+        // A retry of the same review reuses its request id, so a dropped connection cannot record it twice.
+        const key = JSON.stringify(payload);
+        if (this.pendingReview?.key !== key) this.pendingReview = { key, requestId: newRequestId() };
+        await this.submitReview({ ...payload, requestId: this.pendingReview.requestId });
+        this.pendingReview = null;
+        await this.refreshReviews();
+        return { heading: 'Review recorded', text: `On ${saleIds.length} bill${saleIds.length === 1 ? '' : 's'}. Ledger status unchanged.` };
+      },
+    });
   }
 }

@@ -58,6 +58,8 @@ export class OrdersView {
     this.editLinked = new URLSearchParams(window.location.search).get('edit') === '1';
     // Tab Management's Staff 20%: add it to a round that went out without it.
     this.discountLinked = new URLSearchParams(window.location.search).get('discount') === '1';
+    // Finance's Unclaimed M-Pesa list links a bill with the code it should use.
+    this.linkedMpesaCode = (new URLSearchParams(window.location.search).get('mpesa') || '').trim().toUpperCase().slice(0, 20);
     this.customerSearch = this.reconcileReference;
     this.customerPage = 1;
     this.productImages = new Map();
@@ -1236,6 +1238,14 @@ export class OrdersView {
     this.selectedSettleRoundIds = null;
     this.populateSplitRoundsSelector?.(order);
     this.showModal('#settle-modal');
+    if (this.linkedMpesaCode) {
+      const code = this.linkedMpesaCode;
+      this.linkedMpesaCode = '';
+      this.container.querySelector('[data-settle-method="mpesa"]')?.click();
+      const input = this.container.querySelector('#settle-reference');
+      input.value = code;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   }
 
   /**

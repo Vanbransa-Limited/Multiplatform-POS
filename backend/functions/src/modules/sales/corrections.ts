@@ -21,16 +21,16 @@ const isLive = (row: DocumentData) => LIVE.has(String(row.status || 'completed')
 const isMoney = (row: DocumentData) => MONEY_METHODS.has(String(row.method)) && isLive(row) && Number(row.amountMinor) > 0;
 
 /** Signed in as an owner or manager; the live staff record is re-checked inside the transaction. */
-function correctionToken(request: CallableRequest) {
+export function correctionToken(request: CallableRequest, action = 'refund a bill or move a payment') {
   const token = request.auth?.token;
   if (!request.auth?.uid || !token?.tenant_id || !token.staff_id || !CORRECTION_ROLES.has(String(token.staff_role))) {
-    throw new HttpsError('permission-denied', 'Only an owner or manager can refund a bill or move a payment.');
+    throw new HttpsError('permission-denied', `Only an owner or manager can ${action}.`);
   }
   return { tenantId: String(token.tenant_id), staffId: String(token.staff_id), uid: request.auth.uid };
 }
 
 /** The token can be an hour old; the staff record is today's truth. Read first, before any other read writes. */
-async function assertLiveManager(tx: Transaction, actor: { tenantId: string; staffId: string; uid: string }) {
+export async function assertLiveManager(tx: Transaction, actor: { tenantId: string; staffId: string; uid: string }) {
   const [tenantDoc, staffDoc] = await tx.getAll(db.collection('tenants').doc(actor.tenantId), db.collection('staff').doc(actor.staffId));
   const staff = staffDoc.data();
   if (!tenantDoc.exists || tenantDoc.data()?.status !== 'active' || staff?.tenantId !== actor.tenantId || staff?.status !== 'active'

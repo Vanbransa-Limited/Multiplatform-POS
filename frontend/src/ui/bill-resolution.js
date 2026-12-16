@@ -1,6 +1,6 @@
 import { escapeHtml as e } from '../services/print-receipt.js';
 import { money, renderReceiptDocument } from '../services/receipt-document.js';
-import { actionsMenuHtml, billCorrectionItems, bindActionMenus, openMoveSheet, openRefundSheet } from './bill-corrections.js';
+import { actionsMenuHtml, billCorrectionItems, bindActionMenus, openMoveSheet, openRefundSheet, openSheet, ICONS } from './bill-corrections.js';
 import { resolveBills, searchBills, billTimeline, receiptInputFor, reviewsByBill, keepRecords, documentProblem, BILL_STATES, REVIEW_OUTCOMES } from '../services/bill-resolution.js';
 
 const MAX_REVIEW_BILLS = 20;
@@ -18,8 +18,8 @@ const newRequestId = () => `review-${globalThis.crypto.randomUUID()}`;
  * audit note. A bill's status always comes from the ledger, never from a review.
  */
 export class BillResolutionPanel {
-  constructor(container, { records, refresh, staffName, business, loadReviews, submitReview, canCorrect = () => false, correct }) {
-    Object.assign(this, { container, records, refreshRecords: refresh, staffName, business, loadReviews, submitReview, canCorrect, correct });
+  constructor(container, { records, refresh, staffName, business, loadReviews, submitReview, canCorrect = () => false, correct, loadUnclaimed }) {
+    Object.assign(this, { container, records, refreshRecords: refresh, staffName, business, loadReviews, submitReview, canCorrect, correct, loadUnclaimed });
     this.selected = new Set();
     this.query = '';
     this.reviews = new Map();
@@ -38,7 +38,9 @@ export class BillResolutionPanel {
           <input type="search" id="br-query" placeholder="INV-…, M-Pesa code, table, or phone" aria-label="Search bills" /></div>
         <button type="submit" class="fin-dark-btn">Search</button>
         <button type="button" class="fin-dark-btn" id="br-refresh">Refresh records</button>
+        ${this.canCorrect() && this.loadUnclaimed ? '<button type="button" class="fin-dark-btn" id="br-unclaimed-btn" aria-expanded="false" aria-controls="br-unclaimed">Unclaimed M-Pesa</button>' : ''}
       </form>
+      <section id="br-unclaimed" hidden style="margin:0 0 12px;"></section>
       <div id="br-results" style="overflow-x:auto;"></div>
       <div id="br-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;">
         <span id="br-selected" style="color:#c7b299;font-size:13px;">No bills selected</span>
@@ -69,6 +71,11 @@ export class BillResolutionPanel {
     const $ = sel => this.container.querySelector(sel);
     $('#br-search').addEventListener('submit', (event) => { event.preventDefault(); this.search($('#br-query').value); });
     $('#br-refresh').addEventListener('click', () => this.refreshRecords());
+    $('#br-unclaimed-btn')?.addEventListener('click', () => void this.toggleUnclaimed());
+    $('#br-unclaimed').addEventListener('click', (event) => {
+      const code = event.target.closest('[data-unclaimed]')?.dataset.unclaimed;
+      if (code) this.useUnclaimed(this.unclaimed.find(row => row.code === code));
+    });
     $('#br-results').addEventListener('change', (event) => {
       const box = event.target.closest('[data-br-pick]');
       if (!box) return;
@@ -256,6 +263,71 @@ export class BillResolutionPanel {
       return '<span style="color:#e8a535;font-size:13px;">Refresh records while online to correct this bill.</span>';
     }
     return actionsMenuHtml({ id: bill.id, title: `Correct ${bill.invoiceNumber}`, items: billCorrectionItems(), note: 'Owner and Manager only · every correction is audited' });
+  }
+
+  /** Money Safaricom confirmed that no bill has used up (owner/manager; read-only). */
+  async toggleUnclaimed() {
+    const button = this.container.querySelector('#br-unclaimed-btn');
+    const el = this.container.querySelector('#br-unclaimed');
+    if (!el.hidden) { el.hidden = true; button.setAttribute('aria-expanded', 'false'); return; }
+    el.hidden = false; button.setAttribute('aria-expanded', 'true');
+    el.innerHTML = '<p style="color:#a89074;font-size:13px;">Checking M-Pesa…</p>';
+    try {
+      const { rows, days } = await this.loadUnclaimed();
+      this.unclaimed = rows;
+      el.innerHTML = `<h3 style="margin:0 0 4px;font-size:15px;">Unclaimed M-Pesa <span style="font-weight:400;color:#a89074;font-size:12px;">— paid into the till in the last ${e(days)} days, not (fully) on a bill</span></h3>
+        ${rows.length ? `<table class="fin-clean-table"><thead><tr><th>RECEIVED</th><th>CODE</th><th>AMOUNT</th><th>ON BILLS</th><th>LEFT</th><th>PAYER</th><th></th></tr></thead><tbody>
+          ${rows.map(r => `<tr><td>${e(when(r.receivedAt))}</td><td class="fin-ref-code">${e(r.code)}</td><td>${e(money(r.amountMinor))}</td><td>${e(money(r.usedMinor))}</td>
+            <td><strong style="color:#e8a535;">${e(money(r.leftMinor))}</strong></td><td>${e(r.payer || '—')}</td>
+            <td><button type="button" class="fin-dark-btn" data-unclaimed="${e(r.code)}">Use on a bill</button></td></tr>`).join('')}</tbody></table>`
+          : '<p style="color:#b9d49f;font-size:13px;">Nothing unclaimed: every M-Pesa payment is on a bill.</p>'}`;
+    } catch (error) {
+      el.innerHTML = `<p role="alert" style="color:#f0a8a3;font-size:13px;">Unclaimed M-Pesa could not be loaded: ${e(error.message || 'try again')}</p>`;
+    }
+  }
+
+  /**
+   * Picks the bill an unclaimed payment belongs to, then opens that bill's
+   * Pay now in Orders with the code filled in: the normal, checked settle path.
+   */
+  useUnclaimed(row) {
+    if (!row) return;
+    const open = (this.bills || []).filter(b => !b.voided && b.outstandingMinor > 0);
+    const likely = open.filter(b => b.outstandingMinor === row.leftMinor).slice(0, 3);
+    const find = (value) => {
+      const wanted = String(value || '').trim().toUpperCase();
+      return wanted ? open.find(b => b.invoiceNumber.toUpperCase() === wanted || b.invoiceNumber.toUpperCase().endsWith(`-${wanted}`)) : null;
+    };
+    const { form, say } = openSheet({
+      icon: ICONS.move, title: 'Use on a bill', sub: 'Pick the unpaid bill this payment is for. Pay now opens with the code filled in.',
+      chip: `${row.code} · ${money(row.leftMinor)} left`,
+      body: `${likely.length ? `<p class="brc-label">Bills owing exactly ${e(money(row.leftMinor))}</p>
+          <div class="brc-opts">${likely.map(b => `<button type="button" class="brc-opt" data-likely="${e(b.invoiceNumber)}"><span>${e(b.invoiceNumber)}${b.tableNumber ? ` · Table ${e(b.tableNumber)}` : ''}</span><span>${e(this.staffName(b.staffId))}</span></button>`).join('')}</div>` : ''}
+        <label class="brc-label">Bill number<input class="brc-field" name="bill" autocomplete="off" placeholder="INV-… or the last digits"></label>
+        <div class="brc-effects-slot" aria-live="polite"></div>`,
+      confirmLabel: 'Open Pay now', cancelLabel: 'Cancel',
+      read: (f) => {
+        const bill = find(f.elements.bill.value);
+        return bill ? { bill } : { error: 'Enter an unpaid bill number from the loaded records.' };
+      },
+      submit: async ({ bill }) => {
+        window.location.assign(`/orders?order=${encodeURIComponent(bill.invoiceNumber)}&mpesa=${encodeURIComponent(row.code)}`);
+        return null;
+      },
+    });
+    const show = () => {
+      const bill = find(form.elements.bill.value);
+      form.querySelector('.brc-effects-slot').innerHTML = bill
+        ? `<ul class="brc-effects"><li><span>${e(bill.invoiceNumber)} owes</span><strong>${e(money(bill.outstandingMinor))}</strong></li>
+           <li><span>${e(row.code)} has</span><strong class="${row.leftMinor >= bill.outstandingMinor ? 'brc-ok' : 'brc-owes'}">${e(money(row.leftMinor))} left</strong></li></ul>`
+        : '';
+    };
+    form.addEventListener('input', show);
+    form.addEventListener('click', (event) => {
+      const pick = event.target.closest('[data-likely]')?.dataset.likely;
+      if (pick) { form.elements.bill.value = pick; show(); say(''); }
+    });
+    form.elements.bill.focus();
   }
 
   preview(kind) {

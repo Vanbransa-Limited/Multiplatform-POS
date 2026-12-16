@@ -208,7 +208,7 @@ export function resolveBills({ tenantId, sales = [], payments = [], attempts = [
       }
     }
     return { id: sale.id, invoiceNumber: String(sale.invoiceNumber || sale.id), tableNumber: String(sale.tableNumber || ''),
-      branchId: sale.branchId || '', staffId: String(sale.staffId || ''), soldAt: iso(sale.soldAt || sale.createdAt),
+      branchId: sale.branchId || '', lineIds: Array.isArray(sale.lineIds) ? sale.lineIds.map(String) : [], staffId: String(sale.staffId || ''), soldAt: iso(sale.soldAt || sale.createdAt),
       voided: upper(sale.status) === 'VOIDED', voidedAt: iso(sale.voidedAt), totalMinor, paidMinor, outstandingMinor, paid, credit, conflicts, prompts,
       reasons: [...new Set(reasons)], duplicates: [] };
   });
@@ -242,17 +242,29 @@ function stateOf(bill) {
   return bill.paid.every(p => p.verified) ? 'PAID_VERIFIED' : 'RECORDED_UNVERIFIED';
 }
 
-/** Bills matching an invoice number, receipt code, table or phone ending. Newest first. */
-export function searchBills(bills, query, limit = 50) {
+/** States a receipt reports as paid in full; anything else is a statement, a request or blocked. */
+export const PAID_STATES = new Set(['PAID_VERIFIED', 'RECORDED_UNVERIFIED']);
+
+/**
+ * Bills matching an invoice number, receipt code, table or phone ending, and
+ * opened inside `range` ({ fromMs, toMs }) when one is given. Either narrows on
+ * its own. Newest first.
+ */
+export function searchBills(bills, query, limit = 50, range = {}) {
   const q = String(query || '').trim();
-  if (!q) return [];
+  const { fromMs = null, toMs = null } = range;
+  if (!q && fromMs == null && toMs == null) return [];
   const qu = q.toUpperCase();
   const phone = /^\+?[\d\s]{9,}$/.test(q) ? phoneKey(q) : '';
   const table = tableKey(q);
-  return bills.filter(b => b.invoiceNumber.toUpperCase().includes(qu)
+  const inRange = (b) => {
+    const t = timestamp(b.soldAt);
+    return (fromMs == null || t >= fromMs) && (toMs == null || t <= toMs);
+  };
+  return bills.filter(b => inRange(b) && (!q || b.invoiceNumber.toUpperCase().includes(qu)
     || b.paid.some(p => p.reference === qu) || b.prompts.some(p => p.receipt === qu)
     || (table && tableKey(b.tableNumber) === table)
-    || (phone.length === 9 && b.prompts.some(p => p.phoneKey === phone)))
+    || (phone.length === 9 && b.prompts.some(p => p.phoneKey === phone))))
     .sort((a, b) => (timestamp(b.soldAt) || 0) - (timestamp(a.soldAt) || 0))
     .slice(0, limit);
 }
@@ -283,7 +295,7 @@ export function billTimeline(bill) {
  * exactly to its allocations. A payment request is only for bills with no
  * money on them: it must never stand in for proof of payment.
  */
-export function receiptInputFor(chosen, bills, { kind, business, issuedAt }) {
+export function receiptInputFor(chosen, bills, { kind, business, issuedAt, group = '' }) {
   if (!chosen.length) throw new Error('Choose at least one bill.');
   const blocked = bill => {
     if (bill.state === 'VOIDED') return 'is voided';
@@ -334,6 +346,9 @@ export function receiptInputFor(chosen, bills, { kind, business, issuedAt }) {
     if (included.size > MAX_LINKED_INVOICES) throw new Error(`These payments are linked to more than ${MAX_LINKED_INVOICES} bills. Choose fewer.`);
   }
   if (!keys.size) throw new Error('No money is recorded on these bills. Use a payment request instead.');
+  // One document names one venue in its header.
+  const branches = new Set([...included.values()].map(b => b.branchId).filter(Boolean));
+  if (branches.size > 1) throw new Error('These bills belong to different branches. Issue one receipt per branch.');
 
   const payments = [...keys].map((key) => {
     const portions = portionsByKey.get(key);
@@ -352,7 +367,38 @@ export function receiptInputFor(chosen, bills, { kind, business, issuedAt }) {
       verified: portions.every(({ p }) => p.verified),
       allocations: [...allocations].map(([invoiceNumber, amount]) => ({ invoiceNumber, amountMinor: amount })) };
   });
-  return { kind: 'receipt', business, issuedAt, invoices: [...included.values()].map(invoiceOf), payments: describePayments(payments) };
+  const dates = [...included.values()].map(b => b.soldAt).filter(Boolean).sort();
+  return { kind: 'receipt', business, issuedAt, group, invoices: [...included.values()].map(invoiceOf), payments: describePayments(payments),
+    period: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : undefined,
+    // Not printed: which bills to read item lines for, and whose branch heads the document.
+    saleIds: [...included.keys()], branchId: [...branches][0] || '' };
+}
+
+/**
+ * The item summary for the bills on a receipt, from the server's recorded
+ * order lines: one row per product, with quantities and line totals summed in
+ * integer cents. Returns `missing` (invoice numbers) when any bill's lines did
+ * not all load; the caller then leaves the summary out rather than print part of it.
+ */
+export function itemSummary(bills, lines, tenantId) {
+  const bySale = new Map(bills.map(b => [b.id, []]));
+  for (const line of lines) if (line?.tenantId === tenantId && bySale.has(line.saleId)) bySale.get(line.saleId).push(line);
+  const missing = bills.filter((b) => {
+    const got = bySale.get(b.id);
+    if (!b.lineIds.length) return !got.length;
+    const ids = new Set(got.map(line => String(line.id)));
+    return !b.lineIds.every(id => ids.has(id));
+  }).map(b => b.invoiceNumber);
+  const items = new Map();
+  for (const line of [...bySale.values()].flat()) {
+    const name = String(line.productName || line.sku || 'Item').trim() || 'Item';
+    const key = line.productId ? `id:${line.productId}` : `name:${name.toLowerCase()}`;
+    const item = items.get(key) || { name, qty: 0, amountMinor: 0 };
+    item.qty += Number(line.qty) || 0;
+    item.amountMinor += int(line.lineTotalMinor);
+    items.set(key, item);
+  }
+  return { items: [...items.values()].filter(i => i.qty > 0).sort((a, b) => naturalOrder(a.name, b.name)), missing };
 }
 
 /**

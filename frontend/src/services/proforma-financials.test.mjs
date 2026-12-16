@@ -21,6 +21,23 @@ test('standalone proformas remain outstanding across dates and never count as sa
   assert.equal(snapshot('2026-11-18', { proformas: [{ ...record, tenantId: 'other' }] }).unpaid, 0);
 });
 
+test('a 40,000 deposit against 70,500 counts only received money and leaves 30,500 outstanding across dates', () => {
+  const data = { proformas: [{ ...record, paymentStatus: 'partial', paidMinor: 4000000,
+    invoice: { ...record.invoice, dueMinor: 7050000 } }], serverPayments: [{
+    id: 'deposit', tenantId: 'tenant', proformaId: 'pf1', amountMinor: 4000000,
+    method: 'bank_transfer', reference: 'BANK-DEPOSIT', paidAt: '2026-12-09T13:06:59Z', verified: false,
+  }] };
+  const report = snapshot('2026-12-09', data);
+  assert.equal(report.proformaReceived, 40000);
+  assert.equal(report.bank, 40000);
+  assert.equal(report.proformaOutstanding, 30500);
+  assert.equal(report.unpaid, 30500);
+  assert.equal(snapshot('2026-12-10', data).proformaOutstanding, 30500);
+  assert.equal(snapshot('2026-12-10', data).collected, 0);
+  delete data.proformas[0].paidMinor;
+  assert.equal(snapshot('2026-12-10', data).proformaOutstanding, 30500, 'ledger also resolves legacy summaries');
+});
+
 test('an imported proforma represents its original unpaid till bill once', () => {
   const data = { proformas: [{ ...record, linkedSaleId: 'old-sale' }], serverSales: [{
     id: 'old-sale', tenantId: 'tenant', invoiceNumber: 'INV-OLD', staffId: 'original-cashier',

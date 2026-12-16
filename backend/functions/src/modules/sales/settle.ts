@@ -1,9 +1,10 @@
 import { Timestamp } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 
 import { FUNCTION_REGION } from '../../config/runtime';
 import { db } from '../../lib/firebase';
-import { withTableRefresh } from './tab-identity';
+import { refreshTableSessionForSale, withTableRefresh } from './tab-identity';
 import { deterministicId } from '../../shared/identifiers';
 import { asRecord, documentId, optionalText } from '../../shared/validation';
 import { SELLING_ROLES } from './constants';
@@ -294,9 +295,11 @@ export const voidSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(asy
   });
 }));
 
-export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(async (request) => {
-  const actor = settlingStaff(request.auth?.token);
-  const input = asRecord(request.data);
+export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(async (request) =>
+  settleSaleAs(settlingStaff(request.auth?.token), asRecord(request.data))));
+
+/** Settlement as a given member of staff: the till's callable, and the server settling a confirmed STK prompt. */
+export async function settleSaleAs(actor: { tenantId: string; staffId: string }, input: Record<string, unknown>) {
   // The till knows a sale by the key it submitted it under; the document id is
   // derived from that here, exactly as createSale derived it. Asking the client
   // for the document id would only work for sales it did not itself sell.
@@ -589,4 +592,38 @@ export const settleSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(a
 
     return result;
   });
-}));
+}
+
+/**
+ * Settles every bill a confirmed STK prompt was raised for, on the server.
+ *
+ * The till used to be the only thing that turned a paid prompt into a settled
+ * bill. When M-Pesa confirmed after the till stopped waiting, the money was in
+ * but the bill stayed on credit - and the owner's report kept it as unpaid.
+ * The request id is the one the till uses, so the till and the server address
+ * the same settlement document and only one payment is ever recorded.
+ */
+export async function settlePaidAttemptBills(attemptId: string, attempt: Record<string, unknown>) {
+  if (attempt.status !== 'paid' || attempt.customerOrderId || attempt.settlementStatus === 'receipt_conflict') return [];
+  const wanted = Array.isArray(attempt.settlementSaleIds) ? attempt.settlementSaleIds.map(String) : [];
+  const done = new Set(Array.isArray(attempt.settledSaleIds) ? attempt.settledSaleIds.map(String) : []);
+  const tenantId = String(attempt.tenantId || ''), staffId = String(attempt.staffId || '');
+  if (!tenantId || !staffId) return [];
+  const settled: string[] = [];
+  for (const saleId of wanted.filter(id => !done.has(id))) {
+    try {
+      const sale = (await db.collection('sales').doc(saleId).get()).data();
+      const saleUuid = String(sale?.idempotencyKey || '');
+      if (!sale || deterministicId('sale', `${tenantId}:${saleUuid}`) !== saleId) continue;
+      await settleSaleAs({ tenantId, staffId }, { saleUuid, requestId: `${attemptId}-${saleUuid}`,
+        method: 'mpesa', attemptId, checkoutId: sale.checkoutId });
+      await refreshTableSessionForSale(saleId);
+      settled.push(saleId);
+    } catch (error) {
+      // Left for the till's own recovery or a manager to reconcile; never blocks the confirmation.
+      logger.warn('Confirmed STK payment could not settle its bill', { attemptId, saleId,
+        error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return settled;
+}

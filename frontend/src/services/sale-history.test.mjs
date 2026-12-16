@@ -62,6 +62,19 @@ test('an empty sales selection performs no child reads and failures do not retur
   await assert.rejects(readSaleChildren(fb, 'tenant', 'sale_lines', ['s1']), /network unavailable/);
 });
 
+test('stalled history and payment reads time out and allow the next read to recover', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fb = fakeFirestore({});
+  const read = fb.firestore.getDocsFromServer;
+  fb.firestore.getDocsFromServer = () => new Promise(() => {});
+  const history = assert.rejects(readSalesSince(fb, 'tenant', '2026-12-01'), /timed out/);
+  const payments = assert.rejects(readSaleChildren(fb, 'tenant', 'payments', ['sale']), /timed out/);
+  t.mock.timers.tick(15000);
+  await Promise.all([history, payments]);
+  fb.firestore.getDocsFromServer = read;
+  assert.deepEqual(await readSaleChildren(fb, 'tenant', 'payments', ['sale']), { docs: [] });
+});
+
 test('history date queries include Timestamp-like Dates and legacy ISO/createdAt records, without old history', async () => {
   const since = '2026-11-01T00:00:00.000Z';
   const records = [

@@ -17,15 +17,18 @@ for (const width of [1440, 390]) {
       const fixture={id:'pf-1',createdAt:'2026-11-18T09:00:00Z',paymentStatus:'unpaid',invoice:{
         number:'PF-261118-01',client:{name:'Acme Events'},date:'2026-11-18',dueDate:'2026-11-25',
         subject:'Corporate event catering',lines:[{description:'Catering service for 40 guests',qty:40,unitMinor:150000}],
-        dueMinor:6000000,discountMinor:0,terms:'Balance payable before the event.'}};
+        dueMinor:7050000,discountMinor:0,terms:'Balance payable before the event.'}};
       let update;let calls=0;
       const watchProformas=async fn=>{update=fn;fn([fixture]);return ()=>{};};
       const payProforma=async input=>{
         calls++;window.paymentInput=input;
-        Object.assign(fixture,{paymentStatus:'paid',paidAt:'2026-11-18T12:00:00Z',paymentMethod:input.method,paymentReference:input.reference});
-        update([fixture]);return {paymentStatus:'paid'};
+        const paidMinor=(fixture.paidMinor||0)+input.amountMinor;
+        const outstandingMinor=fixture.invoice.dueMinor-paidMinor;
+        Object.assign(fixture,{paymentStatus:outstandingMinor?'partial':'paid',paidMinor,outstandingMinor,paidAt:'2026-11-18T12:00:00Z',paymentMethod:input.method,paymentReference:input.reference});
+        update([fixture]);return {paymentStatus:fixture.paymentStatus,outstandingMinor};
       };
       ${script('services/paginate')}
+      ${script('services/proforma-payments')}
       ${script('ui/proformas')}
       window.register=new ProformaRegister(document.querySelector('#host'));
       register.load();
@@ -33,17 +36,29 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole('cell', { name: 'PF-261118-01 Acme Events', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'View invoice PF-261118-01' }).click();
     await expect(page.getByRole('heading', { name: 'PF-261118-01 · Acme Events' })).toBeVisible();
-    await expect(page.locator('.proforma-detail input')).toHaveCount(1);
+    await expect(page.getByRole('textbox', { name: 'Amount received (KES)' })).toHaveValue('');
+    await expect(page.getByRole('textbox', { name: 'Amount on receipt (KES)' })).toBeHidden();
     await expect(page.locator('.proforma-detail')).toContainText('Locked on issue');
     await expect(page.locator('.proforma-register')).toContainText('outside Running orders');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.screenshot({ path: `visual/artifacts/proformas-${width}.png`, fullPage: true });
     await page.getByRole('textbox', { name: 'Payment reference' }).fill('BANK-REF-123');
-    await page.getByRole('button', { name: 'Record KES 60,000.00 received', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Amount received (KES)' }).fill('40000');
+    await page.getByRole('button', { name: 'Record payment received', exact: true }).click();
+    await expect(page.locator('.proforma-detail')).toContainText('Received: KES 40,000.00');
+    await expect(page.locator('.proforma-detail')).toContainText('Balance due: KES 30,500.00');
+    await expect(page.locator('.proforma-detail')).toContainText('Part paid');
+    await expect(page.locator('[data-pf-list]')).toContainText('Part paid');
+    await page.screenshot({ path: `visual/artifacts/proformas-${width}.png`, fullPage: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await page.evaluate('window.paymentInput')).toMatchObject({ proformaId: 'pf-1', method: 'bank_transfer', reference: 'BANK-REF-123', amountMinor: 4000000 });
+    const firstRequest = await page.evaluate('window.paymentInput.requestId');
+    await page.getByRole('textbox', { name: 'Payment reference' }).fill('BANK-BALANCE-456');
+    await page.getByRole('textbox', { name: 'Amount received (KES)' }).fill('30500');
+    await page.getByRole('button', { name: 'Record payment received', exact: true }).click();
     await expect(page.locator('.proforma-detail')).toContainText('Payment recorded');
     await expect(page.locator('[data-pf-payment]')).toHaveCount(0);
-    expect(await page.evaluate('calls')).toBe(1);
-    expect(await page.evaluate('window.paymentInput')).toEqual({ proformaId: 'pf-1', method: 'bank_transfer', reference: 'BANK-REF-123' });
+    expect(await page.evaluate('calls')).toBe(2);
+    expect(await page.evaluate('window.paymentInput.requestId')).not.toBe(firstRequest);
     await page.getByRole('combobox', { name: 'Payment status' }).selectOption('unpaid');
     await expect(page.locator('[data-pf-list]')).toContainText('No proforma invoices match this view');
   });

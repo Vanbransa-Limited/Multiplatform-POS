@@ -98,7 +98,7 @@ export const issueProforma = onCall({ region: FUNCTION_REGION }, async request =
   });
 });
 
-/** No invoice updates: one atomic settlement writes the shared payment ledger once. */
+/** Each receipt is atomic and replayable; the issued invoice stays immutable. */
 export const payProforma = onCall({ region: FUNCTION_REGION }, async request => {
   const actor = settlingStaff(request.auth?.token);
   const input = asRecord(request.data);
@@ -109,8 +109,10 @@ export const payProforma = onCall({ region: FUNCTION_REGION }, async request => 
     ? required(input.reference, 'M-Pesa code', 60).toUpperCase()
     : optionalText(input.reference, 'payment reference', 120) || '';
   if (['bank_transfer', 'card'].includes(method) && !reference) throw new HttpsError('invalid-argument', 'Enter the payment reference.');
+  const requestId = input.requestId === undefined ? null : documentId(input.requestId, 'requestId');
+  if (input.amountMinor !== undefined && !requestId) throw new HttpsError('invalid-argument', 'A payment request ID is required.');
   const ref = db.collection('proformas').doc(id);
-  const paymentRef = db.collection('payments').doc(deterministicId('proforma-payment', `${actor.tenantId}:${id}`));
+  const paymentRef = db.collection('payments').doc(deterministicId('proforma-payment', `${actor.tenantId}:${id}${requestId ? `:${requestId}` : ''}`));
   const eventRef = db.collection('mpesa_c2b_events').doc(deterministicId('c2b', `confirmation:${reference}`));
   const intentRef = db.collection('payment_intents').doc(deterministicId('intent', `${actor.tenantId}:${reference}`));
   return db.runTransaction(async tx => {
@@ -118,9 +120,34 @@ export const payProforma = onCall({ region: FUNCTION_REGION }, async request => 
       db.collection('tenant_settings').doc(actor.tenantId), eventRef, intentRef);
     const record = doc.data();
     if (!doc.exists || record?.tenantId !== actor.tenantId) throw new HttpsError('not-found', 'Proforma not found.');
-    if (payment.exists || record.paymentStatus === 'paid') return { id, paymentStatus: 'paid', alreadyPaid: true };
+    const ledger = await tx.get(db.collection('payments').where('proformaId', '==', id));
+    const received = ledger.docs.filter(row => row.data().tenantId === actor.tenantId
+      && ['completed', 'paid', 'success'].includes(String(row.data().status || 'completed').toLowerCase())
+      && row.data().method !== 'credit');
+    const paidMinor = received.reduce((sum, row) => sum + minorUnits(row.data().amountMinor, 'recorded payment', false), 0);
+    const totalMinor = minorUnits(record.invoice.dueMinor, 'invoice total', false);
+    if (!Number.isSafeInteger(paidMinor) || paidMinor > totalMinor) throw new HttpsError('failed-precondition', 'Recorded payments need reconciliation.');
+    const dueMinor = totalMinor - paidMinor;
+    if (payment.exists) {
+      const previous = payment.data();
+      if (requestId && (previous?.method !== method || previous.reference !== reference
+        || (input.amountMinor !== undefined && previous.amountMinor !== input.amountMinor))) {
+        throw new HttpsError('failed-precondition', 'This payment request was already used. Start a new payment.');
+      }
+      return { id, paymentStatus: record.paymentStatus, alreadyPaid: dueMinor === 0,
+        alreadyRecorded: true, paidMinor, outstandingMinor: dueMinor };
+    }
+    if (dueMinor === 0) return { id, paymentStatus: 'paid', alreadyPaid: true, outstandingMinor: 0, paidMinor };
+    if (record.paymentStatus === 'paid') throw new HttpsError('failed-precondition', 'Invoice payment records need reconciliation.');
     if (!settings.data()?.acceptedPaymentMethods?.includes(method)) throw new HttpsError('failed-precondition', 'This business has not enabled that payment method.');
-    const dueMinor = minorUnits(record.invoice.dueMinor, 'amount due', false);
+    const branch = await tx.get(db.collection('branches').doc(String(record.branchId)));
+    if (branch.data()?.tenantId !== actor.tenantId || branch.data()?.status !== 'active') throw new HttpsError('failed-precondition', 'This branch is unavailable.');
+    const amountMinor = input.amountMinor === undefined ? dueMinor : minorUnits(input.amountMinor, 'amount received', false);
+    if (amountMinor > dueMinor) throw new HttpsError('failed-precondition', 'The amount received exceeds the balance due.');
+    if (reference && received.some(row => row.data().method === method
+      && String(row.data().reference || '').trim().toUpperCase() === reference.trim().toUpperCase())) {
+      throw new HttpsError('already-exists', 'This payment reference is already recorded on this invoice.');
+    }
     // A prepared document can re-present an existing unpaid till bill. Its
     // original receivable and this invoice must settle in the same transaction.
     let linkedCredit: FirebaseFirestore.QueryDocumentSnapshot[] = [];
@@ -147,8 +174,8 @@ export const payProforma = onCall({ region: FUNCTION_REGION }, async request => 
     }
     const manualBalance = method === 'mpesa' && input.receiptAmountMinor !== undefined
       ? await readReceiptBalance(tx, actor.tenantId, receiptCode(reference), String(record.branchId), undefined, input.receiptAmountMinor) : null;
-    if (manualBalance && manualBalance.availableMinor < dueMinor) {
-      throw new HttpsError('failed-precondition', 'The unused receipt balance is less than the invoice total.');
+    if (manualBalance && manualBalance.availableMinor < amountMinor) {
+      throw new HttpsError('failed-precondition', 'The unused receipt balance is less than the amount entered.');
     }
     if (method === 'mpesa' && !manualBalance) {
       const confirmation = event.data();
@@ -158,35 +185,49 @@ export const payProforma = onCall({ region: FUNCTION_REGION }, async request => 
         throw new HttpsError('failed-precondition', 'This M-Pesa code is unavailable or already used. Check the received payment.');
       }
       // Match exactly: an overpayment must be reconciled, never silently discarded.
-      if (confirmation.payload?.amountMinor !== dueMinor) throw new HttpsError('failed-precondition', 'The confirmed M-Pesa amount must match the full invoice amount.');
+      if (confirmation.payload?.amountMinor !== amountMinor) throw new HttpsError('failed-precondition', 'The confirmed M-Pesa amount must match the full payment amount.');
     }
     const now = Timestamp.now();
     let allocation;
     if (manualBalance) {
       allocation = allocateReceiptBalance(tx, manualBalance, { tenantId: actor.tenantId,
         branchId: String(record.branchId), staffId: actor.staffId, reference,
-        target: `proforma:${id}`, amountMinor: dueMinor, now });
+        target: `proforma:${id}`, amountMinor, now });
     } else if (method === 'mpesa') {
       const usage = await readReceiptUsage(tx, actor.tenantId, reference);
       tx.set(usage.ref, receiptAllocation(usage, { tenantId: actor.tenantId, reference,
-        allocationId: `proforma:${id}`, target: `proforma:${id}`, amountMinor: dueMinor,
-        limitMinor: dueMinor, verified: true, now }));
+        allocationId: `proforma:${id}`, target: `proforma:${id}`, amountMinor,
+        limitMinor: amountMinor, verified: true, now }));
     }
-    tx.update(ref, { paymentStatus: 'paid', paidAt: now, settledByStaffId: actor.staffId,
+    const outstanding = dueMinor - amountMinor;
+    const paymentStatus = outstanding === 0 ? 'paid' : 'partial';
+    tx.update(ref, { paymentStatus, paidMinor: paidMinor + amountMinor, outstandingMinor: outstanding,
+      ...(outstanding === 0 ? { paidAt: now } : {}), lastPaymentAt: now, settledByStaffId: actor.staffId,
       paymentMethod: method, paymentReference: reference, paymentId: paymentRef.id });
     tx.create(paymentRef, { tenantId: actor.tenantId, branchId: record.branchId, proformaId: id,
       ...(record.linkedSaleId ? { saleId: record.linkedSaleId } : {}),
-      method, amountMinor: dueMinor, reference, status: 'completed', paidAt: now,
+      method, amountMinor, reference, status: 'completed', paidAt: now,
+      ...(requestId ? { requestId } : {}),
       receivedByStaffId: actor.staffId, verified: manualBalance ? manualBalance.verified : method === 'mpesa', source: 'proforma',
       ...(allocation ? { receiptAllocationId: allocation.allocationId, receiptLimitMinor: allocation.limitMinor } : {}) });
-    for (const credit of linkedCredit) tx.update(credit.ref, { settledAt: now, settledByStaffId: actor.staffId,
-      settledMethod: method, settledReference: reference || null, settledProformaId: id });
+    let remaining = amountMinor;
+    for (const credit of linkedCredit) {
+      if (remaining <= 0) break;
+      const amount = Number(credit.data().amountMinor);
+      const applied = Math.min(amount, remaining);
+      remaining -= applied;
+      tx.update(credit.ref, applied < amount
+        ? { amountMinor: amount - applied, originalAmountMinor: credit.data().originalAmountMinor || amount, updatedAt: now }
+        : { settledAt: now, settledByStaffId: actor.staffId, settledMethod: method,
+          settledReference: reference || null, settledProformaId: id });
+    }
     if (method === 'mpesa' && !manualBalance) {
       tx.update(eventRef, { settledProformaId: id, settledAt: now, settlementStatus: 'settled_proforma' });
       if (intent.exists) tx.update(intentRef, { status: 'consumed', consumedProformaId: id, consumedAt: now });
     }
     tx.create(db.collection('audit_logs').doc(), { tenantId: actor.tenantId, actorStaffId: actor.staffId,
-      action: 'proforma.paid', entityId: id, metadata: { method, reference, amountMinor: dueMinor }, createdAt: now });
-    return { id, paymentStatus: 'paid', alreadyPaid: false };
+      action: outstanding === 0 ? 'proforma.paid' : 'proforma.deposit_recorded', entityId: id,
+      metadata: { method, reference, amountMinor, paidMinor: paidMinor + amountMinor, outstandingMinor: outstanding, requestId }, createdAt: now });
+    return { id, paymentStatus, alreadyPaid: false, alreadyRecorded: false, paidMinor: paidMinor + amountMinor, outstandingMinor: outstanding };
   });
 });

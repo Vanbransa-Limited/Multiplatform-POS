@@ -3337,6 +3337,7 @@ textarea:focus {
 .proforma-detail h4 { margin: 12px 0 8px; }
 .proforma-payment { display: grid; gap: 12px; max-width: 560px; margin-top: 24px; }
 .proforma-payment p { margin: 0; }
+.proforma-payment [hidden] { display: none; }
 @media (max-width: 600px) {
   .proforma-register { padding: 12px 0; }
   .proforma-filters, .proforma-filters label { width: 100%; }

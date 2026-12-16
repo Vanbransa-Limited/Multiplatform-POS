@@ -4,6 +4,7 @@ import { escapeHtml as esc } from '../services/print-receipt.js';
 import { timestamp } from '../services/financial-snapshot.js';
 import { paginate, pagerHtml, bindPager } from '../services/paginate.js';
 import { manualReceipt } from '../services/manual-receipt.js';
+import { proformaBalance, proformaPaymentAmount } from '../services/proforma-payments.js';
 
 const money = minor => `KES ${(Number(minor || 0) / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -23,7 +24,7 @@ export class ProformaRegister {
       <h3>Proforma invoices</h3>
       <p>Issued invoices are locked and kept outside Running orders. Payments count towards the day they are recorded. Amounts below cover all invoice dates.</p>
       <div class="proforma-filters"><label>Search invoices <input type="search" data-pf-search placeholder="Invoice number or client"></label>
-        <label>Payment status <select data-pf-status><option value="all">All invoices</option><option value="unpaid">Unpaid</option><option value="paid">Paid</option></select></label></div>
+        <label>Payment status <select data-pf-status><option value="all">All invoices</option><option value="unpaid">Outstanding</option><option value="partial">Part paid</option><option value="paid">Paid</option></select></label></div>
       <p data-pf-message role="status">Loading invoices…</p>
       <div data-pf-list></div><div data-pf-pager></div><div data-pf-detail></div>
     </div>`;
@@ -52,7 +53,8 @@ export class ProformaRegister {
         this.renderList();
         // Keep a payment form being filled in during unrelated live updates.
         const selected = this.records.find(row => row.id === this.selectedId);
-        if (!this.detailStatus || selected?.paymentStatus !== this.detailStatus) this.renderDetail();
+        if (!this.detailStatus || selected?.paymentStatus !== this.detailStatus
+          || selected?.paidMinor !== this.detailPaidMinor) this.renderDetail();
       }, error => { if (!this.disposed) this.message(`Could not refresh invoices: ${error.message}. Reopen this section to retry.`); });
       if (this.disposed) stop(); else this.stop = stop;
     } catch (error) { if (!this.disposed) this.message(error.message); }
@@ -64,14 +66,14 @@ export class ProformaRegister {
   renderList() {
     const needle = this.host.querySelector('[data-pf-search]').value.trim().toLowerCase();
     const status = this.host.querySelector('[data-pf-status]').value;
-    const rows = this.records.filter(row => (status === 'all' || row.paymentStatus === status)
+    const rows = this.records.filter(row => (status === 'all' || (status === 'unpaid' ? row.paymentStatus !== 'paid' : row.paymentStatus === status))
       && `${row.invoice.number} ${row.invoice.client.name} ${row.invoice.subject}`.toLowerCase().includes(needle));
     const page = paginate(rows, this.page, 10);
     this.page = page.page;
     this.host.querySelector('[data-pf-list]').innerHTML = `<div class="proforma-table-wrap"><table class="fin-table"><thead><tr><th>Invoice / client</th><th>Invoice date</th><th>Due date</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${page.rows.map(row => `<tr>
       <td>${esc(row.invoice.number)}<br><small>${esc(row.invoice.client.name)}</small></td>
       <td>${esc(row.invoice.date)}</td><td>${esc(row.invoice.dueDate)}</td><td>${money(row.invoice.dueMinor)}</td>
-      <td>${row.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}</td>
+      <td>${row.paymentStatus === 'paid' ? 'Paid' : row.paymentStatus === 'partial' ? `Part paid<br><small>${money(proformaBalance(row).outstandingMinor)} due</small>` : 'Unpaid'}</td>
       <td><button type="button" class="sec-btn" data-pf-view="${esc(row.id)}" aria-label="View invoice ${esc(row.invoice.number)}">View</button></td></tr>`).join('')
       || '<tr><td colspan="6">No proforma invoices match this view.</td></tr>'}</tbody></table></div>`;
     this.host.querySelector('[data-pf-pager]').innerHTML = pagerHtml(this.pagerId, page);
@@ -86,23 +88,27 @@ export class ProformaRegister {
     const row = this.records.find(row => row.id === this.selectedId);
     if (!row) { host.innerHTML = ''; this.detailStatus = ''; return; }
     this.detailStatus = row.paymentStatus;
+    this.detailPaidMinor = row.paidMinor;
     const invoice = row.invoice;
     const paid = row.paymentStatus === 'paid';
+    const balance = proformaBalance(row);
     host.innerHTML = `<section class="proforma-detail" aria-label="Invoice ${esc(invoice.number)}">
       <h4>${esc(invoice.number)} · ${esc(invoice.client.name)}</h4>
       <p>Prepared by: ${esc(invoice.signedBy || 'Not recorded')}${row.linkedSaleId ? `<br>Original bill: ${esc(invoice.quoteRef || row.linkedSaleId)} · same outstanding balance` : ''}</p>
-      <p>${esc(invoice.subject)}<br>Locked on issue · ${money(invoice.dueMinor)} · ${paid ? 'Paid' : 'Unpaid'}<br>Invoice date: ${esc(invoice.date)} · Due date: ${esc(invoice.dueDate)}</p>
+      <p>${esc(invoice.subject)}<br>Locked on issue · ${money(invoice.dueMinor)} · ${paid ? 'Paid' : row.paymentStatus === 'partial' ? 'Part paid' : 'Unpaid'}<br>Invoice date: ${esc(invoice.date)} · Due date: ${esc(invoice.dueDate)}</p>
       <div class="proforma-table-wrap"><table class="fin-table"><thead><tr><th>Description</th><th>Quantity</th><th>Unit price</th></tr></thead><tbody>${invoice.lines.map(line => `<tr><td>${esc(line.description)}</td><td>${line.qty}</td><td>${money(line.unitMinor)}</td></tr>`).join('')}</tbody></table></div>
-      <p>Discount: ${money(invoice.discountMinor)} · Amount due: ${money(invoice.dueMinor)}</p>
+      <p>Discount: ${money(invoice.discountMinor)} · Invoice total: ${money(invoice.dueMinor)}<br>
+        Received: ${money(balance.paidMinor)} · Balance due: ${money(balance.outstandingMinor)}</p>
       <p>${esc(invoice.terms)}</p>
       <button type="button" class="sec-btn" data-pf-print>View / print original invoice</button>
       ${paid ? `<p>Payment recorded ${esc(new Date(timestamp(row.paidAt)).toLocaleString())} · ${esc(row.paymentMethod)} · ${esc(row.paymentReference || '')}</p>`
-        : `<form data-pf-payment class="proforma-payment"><h4>Record full payment received</h4>
-          <p>Record this after the money arrives. For M-Pesa, enter the code and amount from the payment message.</p>
+        : `<form data-pf-payment data-request-id="${crypto.randomUUID()}" class="proforma-payment"><h4>Record payment received</h4>
+          <p>Enter only the amount received. A deposit leaves the rest due.</p>
+          <label>Amount received (KES) <input name="amount" type="text" inputmode="decimal" required autocomplete="off" placeholder="Enter received amount"></label>
           <label>Payment method <select name="method" required><option value="bank_transfer">Bank transfer</option><option value="mpesa">M-Pesa code</option><option value="card">Card</option><option value="cash">Cash</option></select></label>
           <label>Payment reference <input name="reference" maxlength="120" placeholder="Statement reference or M-Pesa code" autocomplete="off" autocorrect="off" spellcheck="false"></label>
           <label data-pf-receipt-amount hidden>Amount on receipt (KES) <input name="receiptAmount" type="text" inputmode="decimal" autocomplete="off" placeholder="Enter receipt amount"></label>
-          <button type="submit" class="discount-save-btn">Record ${money(invoice.dueMinor)} received</button>
+          <button type="submit" class="discount-save-btn">Record payment received</button>
           <p data-pf-payment-message role="status"></p></form>`}
     </section>`;
   }
@@ -125,12 +131,15 @@ export class ProformaRegister {
     status.textContent = 'Recording payment…';
     try {
       const fields = new FormData(form);
+      const row = this.records.find(row => row.id === id);
+      const amountMinor = proformaPaymentAmount(fields.get('amount'), proformaBalance(row).outstandingMinor);
       const receipt = fields.get('method') === 'mpesa' ? manualReceipt(fields.get('reference'), fields.get('receiptAmount')) : null;
-      const result = await payProforma({ proformaId: id, method: fields.get('method'), reference: fields.get('reference'),
+      const result = await payProforma({ proformaId: id, requestId: form.dataset.requestId, amountMinor,
+        method: fields.get('method'), reference: fields.get('reference'),
         ...(receipt ? { reference: receipt.reference, receiptAmountMinor: receipt.receiptAmountMinor } : {}) });
       this.message(result.alreadyPaid
         ? 'This invoice was already paid. No new payment was recorded. Reconcile any money just received before taking another payment.'
-        : 'Payment recorded. Included in the received total for today’s trading day.');
+        : `${result.alreadyRecorded ? 'Payment already recorded.' : 'Payment recorded.'} Balance due: ${money(result.outstandingMinor)}.`);
       await this.onPaid();
     } catch (error) {
       status.textContent = `Payment could not be recorded: ${error.message}`;

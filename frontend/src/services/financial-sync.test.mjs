@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { readSaleChildren, readSalesSince } from './sale-history.js';
+import { readSaleChildren, readSalesSince, readSaleQuery } from './sale-history.js';
 import { mergeTabLines } from './tabs.js';
 import { saleAsOrder } from './customer-orders.js';
 import { isReceivable } from './takings.js';
@@ -13,7 +13,7 @@ const body = source.slice(source.indexOf('export async function pullSales('), so
   // The tenant now comes from the signed-in claim rather than a build-time
   // constant, so the harness supplies it the same way it supplies the rest.
   .replace('const tenantId = await activeTenantId();', 'const tenantId = dependencies.TENANT_ID;')
-  .replace("const { readSaleChildren, readSalesSince } = await import('./sale-history.js');", 'const { readSaleChildren, readSalesSince } = dependencies;')
+  .replace("const { readSaleChildren, readSalesSince, readSaleQuery } = await import('./sale-history.js');", 'const { readSaleChildren, readSalesSince, readSaleQuery } = dependencies;')
   .replace("const { db } = await import('../db/schema');", 'const { db } = dependencies;');
 // This harness rewrites pullSales' source, so a rename in catalogue.js silently
 // leaves a real import in the extracted body and the failure surfaces as a
@@ -51,7 +51,7 @@ function setup(local = false) {
         return c.op === '>=' ? value >= c.value : value <= c.value;
       }))
       .map(row => ({ id: row.id, data: () => row })) }) } };
-  return { db, records, pull: makePull({ db, TENANT_ID: 'tenant', getFirebase: async () => fb, readSaleChildren, readSalesSince }) };
+  return { db, records, pull: makePull({ db, TENANT_ID: 'tenant', getFirebase: async () => fb, readSaleChildren, readSalesSince, readSaleQuery }) };
 }
 test('owner refresh keeps remote payment settlement current and imports item detail once', async () => {
   const { db, records, pull } = setup();

@@ -11,6 +11,7 @@ import { FUNCTION_REGION } from "../../config/runtime";
 import { db } from "../../lib/firebase";
 import { claimedBillAmount } from './settlement';
 import { SAVE_FIRST_MESSAGE } from '../sales/printed-receipt';
+import { settlePaidAttemptBills } from '../sales/settle';
 import { readReceiptUsage, receiptAllocation } from '../../shared/mpesa-receipt';
 import { deterministicId } from "../../shared/identifiers";
 import { safeSum } from "../../shared/money";
@@ -1071,7 +1072,17 @@ function intentMatches(
  */
 export const outcomesConflict = (callbackCode: unknown, queryCode: number) => callbackCode === 0 && queryCode !== 0;
 
+/** Verifies with the provider, then settles the bills a paid prompt was raised for. */
 export async function verifyAttempt(
+  attemptId: string,
+  attemptRef: DocumentReference,
+): Promise<DocumentData> {
+  const result = await verifyWithProvider(attemptId, attemptRef);
+  await settlePaidAttemptBills(attemptId, result);
+  return result;
+}
+
+async function verifyWithProvider(
   attemptId: string,
   attemptRef: DocumentReference,
 ): Promise<DocumentData> {
@@ -1323,6 +1334,8 @@ export const queryMpesaStatus = onCall(
       || record.status === "failed"
       || typeof record.checkoutRequestId !== "string"
     ) {
+      // A prompt confirmed after the till stopped waiting is settled on the next look.
+      await settlePaidAttemptBills(lookup.attemptId, record);
       return attemptResponse(lookup.attemptId, record);
     }
 

@@ -36,6 +36,7 @@ import { createMobileFilters } from './mobile-filters';
 import { catalogueCartLines } from '../services/service-charges';
 import { ProformaRegister } from './proformas';
 import { billableCheckoutRounds, isNonBillableAdjustment } from '../services/checkout-rounds';
+import { readWithDeadline } from '../services/read-deadline';
 
 /** Cards are large, so a page holds fewer of them than a table row list. */
 const ORDER_CARDS_PER_PAGE = 8;
@@ -500,7 +501,10 @@ export class OrdersView {
     // on another till land on old sales). pullSales only adds and updates.
     if (refresh) {
       this.serverPull ||= (async () => {
-        const [remote] = await Promise.allSettled([pullOpenOrders(DEVICE_ID)]);
+        // A stalled shared snapshot must not prevent payment records from
+        // refreshing. Preserve the snapshot-before-history handoff order,
+        // then continue with canonical sales even if the snapshot times out.
+        const [remote] = await Promise.allSettled([readWithDeadline(() => pullOpenOrders(DEVICE_ID))]);
         const startedAt = Date.now();
         const last = this.lastServerPullAt;
         const unpaid = last ? [...new Set((this.posOrders || []).filter(order => order.paymentStatus === 'unpaid')
@@ -1333,7 +1337,7 @@ export class OrdersView {
     if (force) return callFunction('queryMpesaStatus', { attemptId });
     const fb = await getFirebase();
     if (!fb) throw new Error('This till is not connected to the business server.');
-    const snapshot = await fb.firestore.getDocFromServer(fb.firestore.doc(fb.dbInstance, 'mpesa_payments', attemptId));
+    const snapshot = await readWithDeadline(() => fb.firestore.getDocFromServer(fb.firestore.doc(fb.dbInstance, 'mpesa_payments', attemptId)));
     return snapshot.exists() ? snapshot.data() : null;
   }
 

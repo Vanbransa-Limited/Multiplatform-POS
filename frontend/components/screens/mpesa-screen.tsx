@@ -124,6 +124,7 @@ export function MpesaScreen() {
   const [page, setPage] = useState(1);
   // Calm header: one period button, warnings as one chip that explains itself.
   const pickerSlot = useRef<HTMLDivElement>(null);
+  const loadRequest = useRef(0);
   // The picker lives outside React; it always calls the latest load and session.
   const onPeriod = useRef<(period: { from: string; to: string }) => void>(() => {});
   const [about, setAbout] = useState("");
@@ -135,11 +136,14 @@ export function MpesaScreen() {
       setNote("Choose a valid start and end date.");
       return;
     }
+    // Only the latest load may fill the screen; an earlier, slower one is dropped.
+    const request = ++loadRequest.current;
     setNote("Loading payments...");
     // Trading days, so a night that crosses midnight stays on one report.
     const { from: fromMs, to: toMs } = tradingRange(from, to, session, hours);
     try {
       const report = await loadFinancialSnapshot(fromMs, toMs, session);
+      if (request !== loadRequest.current) return;
       // This screen is M-Pesa. Every other tender belongs in Financials & AI,
       // which has a Method column and is the one place meant to hold them all;
       // a bank transfer listed here reads as a bug rather than as coverage.
@@ -164,10 +168,12 @@ export function MpesaScreen() {
         ...(heldCount ? [`${heldCount} payment${heldCount === 1 ? "" : "s"} (${kes(heldTotal)}) still on this till|They were settled on this till but have not reached the business yet, so no manager can see them. They upload when this till is online.`] : []),
         ...(excluded ? [`${excluded} outside this period|${excluded} payment(s) worth ${kes(total)} were received outside the dates and session chosen, so they are not counted here.`] : []),
       ]);
-      setNote("");
+      // A partial read must never pass for a quiet day: say so where it is seen.
+      setNote(String(report.dataSource || "").startsWith("Incomplete") ? `⚠ ${report.dataSource}` : "");
     } catch {
       // Offline or signed out: show what this till itself recorded, narrowed to
       // the same period rather than silently showing everything.
+      if (request !== loadRequest.current) return;
       const local = await db.payments.toArray().catch(() => []);
       const mapped = (local as Row[])
         .filter((row) => {

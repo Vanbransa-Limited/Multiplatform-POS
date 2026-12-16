@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { canAddToTab, mergeTabLines, tabCustomerId, tabKey } from './tabs.js';
 import { renderOrderCard } from './customer-orders.js';
 import { escapeHtml } from './print-receipt.js';
+import { actionsMenuHtml, menuItem } from '../ui/bill-corrections.js';
 
 const read = async file => (await readFile(new URL(file, import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const till = await read('../ui/till.js');
@@ -180,8 +181,8 @@ test('Orders offers Add items on an unpaid tab, and only there', () => {
 
 test('Tab Management keeps its table-first cards and its table, order number and opener search', () => {
   const pick = (start, end) => tabs.slice(tabs.indexOf(start), tabs.indexOf(end, tabs.indexOf(start)));
-  const body = [pick('  refFor(tab) {', '\n  renderList()'), pick('  renderList() {', '\n  card(tab) {'), pick('  card(tab) {', '\n}\n')].join('\n');
-  const View = new Function('escapeHtml', 'mergeTabLines', 'canAddToTab', `return class { ${body} };`)(escapeHtml, mergeTabLines, canAddToTab);
+  const body = [pick('  refFor(tab) {', '\n  renderList()'), pick('  renderList() {', '\n  /** Everything but paying'), pick('  tabMenu(tab, ref) {', '\n  card(tab) {'), pick('  card(tab) {', '\n}\n')].join('\n');
+  const View = new Function('escapeHtml', 'mergeTabLines', 'canAddToTab', 'actionsMenuHtml', 'menuItem', `return class { ${body} };`)(escapeHtml, mergeTabLines, canAddToTab, actionsMenuHtml, menuItem);
   const list = {}, summary = {};
   const view = Object.assign(new View(), {
     container: { querySelector: selector => (selector === '#tabs-list' ? list : summary) },
@@ -192,7 +193,7 @@ test('Tab Management keeps its table-first cards and its table, order number and
       { id: 'b', table: '7', order_no: 'ORD-7', dueMinor: 30000, items: 1, rounds: [{ paymentStatus: 'unpaid', lines: [{ name: 'Chips', qty: 1 }] }] },
     ],
   });
-  const shows = search => { view.search = search; view.renderList(); return [...list.innerHTML.matchAll(/Table (\d+)</g)].map(match => match[1]); };
+  const shows = search => { view.search = search; view.renderList(); return [...list.innerHTML.matchAll(/class="co-ref">Table (\d+)</g)].map(match => match[1]); };
   assert.deepEqual(shows(''), ['4', '7']);
   assert.deepEqual(shows('7'), ['7'], 'table');
   assert.deepEqual(shows('ord-4'), ['4'], 'order number');
@@ -202,7 +203,9 @@ test('Tab Management keeps its table-first cards and its table, order number and
   assert.match(list.innerHTML, /<span class="co-ref">Table 4<\/span>\s*<span class="co-unpaid">KES 500\.00 due<\/span>/);
   assert.match(list.innerHTML, /ORD-4 · 2 items · 1 round<br>\s*Opened [^<]* by <b>Akashi<\/b>/);
   assert.match(list.innerHTML, /<div>Tea &times; 2<\/div>/);
-  assert.match(list.innerHTML, /href="\/till\?table=4">Add items<\/a>/);
+  assert.match(list.innerHTML, /href="\/till\?table=4"[^>]*>[^]*?<strong>Add items<\/strong>/);
+  assert.match(list.innerHTML, /class="co-pay"[^>]*>Pay now<\/a>/);
+  assert.equal((list.innerHTML.match(/class="co-(print|pay)"/g) || []).length, 4, 'two buttons per card; the rest are under Actions');
   assert.doesNotMatch(list.innerHTML, /Customer|Nicole/);
   assert.match(tabs, /placeholder="Search table, order number or who opened it…"/);
 });
@@ -230,10 +233,12 @@ test('an unpaid bill with no table offers Add items that joins it, so one paymen
 test('Void bill is offered on one unpaid bill, never on paid, voided or a whole merged table', () => {
   const bill = { id: 's1', source: 'pos', ref: 'INV-1', saleUuid: 'u1', customerName: 'Guest', branchId: 'b', tableNumber: '',
     status: 'awaiting_payment', paymentStatus: 'unpaid', lines: [] };
-  assert.match(renderOrderCard(bill, new Map()), /class="brc-item brc-item-red" data-void-sale="s1"/);
+  const manager = { canCorrect: true };
+  assert.match(renderOrderCard(bill, new Map(), manager), /class="brc-item brc-item-red" data-void-sale="s1"/);
+  assert.doesNotMatch(renderOrderCard(bill, new Map(), { canCorrect: false }), /data-void-sale/, 'only an owner or manager sees Void');
   for (const order of [{ ...bill, paymentStatus: 'paid', status: 'completed' }, { ...bill, paymentStatus: 'void', status: 'cancelled' },
     { ...bill, tabId: 't', roundIds: ['a', 'b'], tableNumber: '6' }]) {
-    assert.doesNotMatch(renderOrderCard(order, new Map()), /data-void-sale/, JSON.stringify(order));
+    assert.doesNotMatch(renderOrderCard(order, new Map(), manager), /data-void-sale/, JSON.stringify(order));
   }
 });
 

@@ -1,3 +1,4 @@
+import { readWithDeadline } from './read-deadline.js';
 import { db } from '../db/schema.js';
 import { currentClaims, getFirebase } from './firebase.js';
 import { financialSnapshot } from './financial-snapshot.js';
@@ -94,7 +95,9 @@ export async function loadFinancialSnapshot(from, to, session = 'full') {
     if (name === 'mpesa_payments' && !manages) {
       constraints.push(fb.firestore.where('staffId', '==', staffScope));
     }
-    return fb.firestore.getDocsFromServer(fb.firestore.query(fb.firestore.collection(fb.dbInstance, name), ...constraints));
+    // getDocsFromServer never times out: one stalled read held the M-Pesa screen on
+    // "Loading payments…" for good. A late collection now counts as not refreshed.
+    return readWithDeadline(() => fb.firestore.getDocsFromServer(fb.firestore.query(fb.firestore.collection(fb.dbInstance, name), ...constraints)), 30_000);
   }));
   const records = results.map(result => result.status === 'fulfilled'
     ? result.value.docs.map(doc => ({ ...doc.data(), id: doc.id })) : []);
@@ -110,9 +113,9 @@ export async function loadFinancialSnapshot(from, to, session = 'full') {
   // client without getDoc must not take the entire financial report down.
   let settings = null;
   try {
-    settings = (await fb.firestore.getDoc(
+    settings = (await readWithDeadline(() => fb.firestore.getDoc(
       fb.firestore.doc(fb.dbInstance, 'tenant_settings', tenantId),
-    ))?.data() ?? null;
+    ), 10_000))?.data() ?? null;
   } catch {
     settings = null;
   }

@@ -509,7 +509,8 @@ export function orderMenuItems(order, { paid, voided, addItemsHref, canCorrect }
   if (addItemsHref) items.push(menuItem({ icon: 'plus', title: 'Add items', hint: order.tableNumber ? `Opens the till on Table ${order.tableNumber}` : 'Joins this bill on the till', href: addItemsHref }));
   if (order.tabId !== undefined && order.roundIds) items.push(menuItem({ icon: 'minus', title: 'Remove an item', hint: 'Stock goes back', attrs: `data-edit-tab="${id}"` }));
   items.push(menuItem({ icon: 'percent', title: 'Add Staff 20%', hint: 'For a round that went out without it', tone: 'gold', attrs: `data-staff-discount="${id}"` }));
-  if (!consolidated) items.push(menuItem({ icon: 'void', title: 'Void this bill', hint: 'Duplicate or rung by mistake', tone: 'red', attrs: `data-void-sale="${id}"` }));
+  // Voiding cancels a bill outright, so only an owner or manager is offered it.
+  if (canCorrect && !consolidated) items.push(menuItem({ icon: 'void', title: 'Void this bill', hint: 'Duplicate or rung by mistake', tone: 'red', attrs: `data-void-sale="${id}"` }));
   if (canCorrect && order.tableNumber && new Set((order.roundTabIds || []).filter(Boolean)).size > 1) {
     items.push(menuItem({ icon: 'tab', title: 'Merge tabs', hint: `Table ${order.tableNumber} has more than one open tab`, tone: 'gold', attrs: `data-merge-tabs="${id}"` }));
   }

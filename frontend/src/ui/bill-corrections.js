@@ -62,7 +62,6 @@ export function bindActionMenus(root) {
   root.dataset.brcBound = '1';
   const phone = window.matchMedia('(max-width: 767px)');
   let open = null;
-  const outside = (event) => { if (open && !open.closest('.brc-actions').contains(event.target)) open.close(); };
   const close = () => { if (open?.open) open.close(); };
   root.addEventListener('click', (event) => {
     const button = event.target.closest('.brc-actions-btn');
@@ -74,16 +73,23 @@ export function bindActionMenus(root) {
       open = menu;
       menu.addEventListener('close', () => {
         button.setAttribute('aria-expanded', 'false');
-        document.removeEventListener('pointerdown', outside);
         if (open === menu) open = null;
       }, { once: true });
-      if (phone.matches) menu.showModal();
-      else {
-        menu.classList.remove('brc-up');
-        menu.show();
-        // Near the bottom of the screen it opens upwards instead.
-        if (menu.getBoundingClientRect().bottom > window.innerHeight) menu.classList.add('brc-up');
-        document.addEventListener('pointerdown', outside);
+      // Always in the top layer, so no card's overflow or a later card can cover it.
+      // A phone gets a bottom sheet; a desktop a dropdown pinned under the button.
+      menu.classList.toggle('brc-sheet', phone.matches);
+      menu.classList.toggle('brc-drop', !phone.matches);
+      menu.style.top = ''; menu.style.left = '';
+      menu.showModal();
+      if (!phone.matches) {
+        const at = button.getBoundingClientRect();
+        const box = menu.getBoundingClientRect();
+        const below = at.bottom + 8 + box.height <= window.innerHeight - 8;
+        menu.style.top = `${Math.max(8, below ? at.bottom + 8 : at.top - 8 - box.height)}px`;
+        const left = menu.closest('.brc-actions-small') ? at.left : at.right - box.width;
+        menu.style.left = `${Math.min(Math.max(8, left), window.innerWidth - box.width - 8)}px`;
+        // Pinned to the screen, so it would drift off its button on scroll.
+        window.addEventListener('scroll', close, { once: true, capture: true });
       }
       button.setAttribute('aria-expanded', 'true');
       menu.querySelector('.brc-item')?.focus();

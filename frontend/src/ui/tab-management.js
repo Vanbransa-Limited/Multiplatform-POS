@@ -1,6 +1,7 @@
 import { db } from '../db/schema';
 import { state, showNotification } from '../context';
 import { escapeHtml } from '../services/print-receipt';
+import { actionsMenuHtml, bindActionMenus, menuItem } from './bill-corrections.js';
 import { canAddToTab, mergeTabLines } from '../services/tabs';
 import { freeSettledTab, readOpenTabs } from '../services/tab-edit';
 import { pullOpenOrders, collapseOpenOrders } from '../services/open-orders';
@@ -46,6 +47,7 @@ export class TabManagementView {
           <div id="tabs-released" style="padding:0 16px 16px"></div>
         </section>
       </div>`;
+    bindActionMenus(this.container.querySelector('#tabs-list'));
     this.container.querySelector('#tabs-list').addEventListener('click', (event) => {
       const button = event.target.closest('[data-release-tab]');
       if (button) void this.releaseTab(this.tabs.find(tab => tab.serverTabId === button.dataset.releaseTab));
@@ -260,6 +262,18 @@ export class TabManagementView {
       : `<p class="co-empty">${this.tabs.length ? 'No open tab matches that search.' : ''}</p>`;
   }
 
+  /** Everything but paying and the invoice sits behind one Actions button, as on Orders. */
+  tabMenu(tab, ref) {
+    const order = (extra) => `/orders?order=${encodeURIComponent(ref)}${extra}`;
+    const items = [
+      canAddToTab(tab) ? menuItem({ icon: 'plus', title: 'Add items', hint: `Opens the till on Table ${tab.table}`, href: `/till?table=${encodeURIComponent(tab.table)}` }) : '',
+      ref && canAddToTab(tab) ? menuItem({ icon: 'minus', title: 'Remove an item', hint: 'Only unpaid items; stock goes back', href: order('&edit=1') }) : '',
+      ref ? menuItem({ icon: 'percent', title: 'Add Staff 20%', hint: 'For a round that went out without it', tone: 'gold', href: order('&discount=1') }) : '',
+      tab.serverTabId && tab.dueMinor > 0 ? menuItem({ icon: 'tab', title: 'Release table', hint: 'Free the table; the bill stays owed', attrs: `data-release-tab="${escapeHtml(tab.serverTabId)}"` }) : '',
+    ].filter(Boolean);
+    return items.length ? actionsMenuHtml({ id: `tab-${tab.id}`, title: `Table ${tab.table}`, items }) : '';
+  }
+
   card(tab) {
     const ref = this.refFor(tab);
     const { lines } = mergeTabLines(tab.unpaidRounds || tab.rounds);
@@ -274,14 +288,11 @@ export class TabManagementView {
         </div>
         <div class="co-meta">${escapeHtml(ref)} · ${plural(tab.items, 'item')} · ${plural(tab.rounds.length, 'round')}<br>
           Opened ${escapeHtml(opened ? opened.toLocaleTimeString() : '—')}${by ? ` by <b>${escapeHtml(by)}</b>` : ''}</div>
-        <div class="co-meta">${lines.slice(0, 8).map(line => `<div>${escapeHtml(line.name)} &times; ${escapeHtml(line.qty)}</div>`).join('')}${lines.length > 8 ? `<div>+${escapeHtml(lines.length - 8)} more</div>` : ''}</div>
+        <div class="co-meta">${lines.slice(0, 4).map(line => `<div>${escapeHtml(line.name)} &times; ${escapeHtml(line.qty)}</div>`).join('')}${lines.length > 4 ? `<div>+${escapeHtml(lines.length - 4)} more</div>` : ''}</div>
         <div class="co-actions">
+          ${ref ? `<a class="co-pay" style="text-decoration:none" href="/orders?order=${escapeHtml(encodeURIComponent(ref))}">Pay now</a>` : ''}
           ${ref ? `<a class="co-print" style="text-decoration:none" href="/orders?order=${escapeHtml(encodeURIComponent(ref))}&invoice=1">Invoice</a>` : ''}
-          ${canAddToTab(tab) ? `<a class="co-print" style="text-decoration:none" href="/till?table=${encodeURIComponent(tab.table)}">Add items</a>` : ''}
-          ${ref && canAddToTab(tab) ? `<a class="co-print" style="text-decoration:none" href="/orders?order=${encodeURIComponent(ref)}&edit=1">Edit tab</a>` : ''}
-          ${ref ? `<a class="co-print" style="text-decoration:none" href="/orders?order=${encodeURIComponent(ref)}&discount=1" title="Add the Staff 20% to a round that went out without it">Staff 20%</a>` : ''}
-          ${ref ? `<a class="co-pay" style="text-decoration:none" href="/orders?order=${encodeURIComponent(ref)}">Pay now</a>` : ''}
-          ${tab.serverTabId && tab.dueMinor > 0 ? `<button type="button" class="co-print" data-release-tab="${escapeHtml(tab.serverTabId)}" title="Free the table for the next customer; the bill stays owed">Release table</button>` : ''}
+          ${this.tabMenu(tab, ref)}
           ${canAddToTab(tab) ? '' : '<span class="co-meta" style="margin:0">Running on another till · Pay now settles it from here</span>'}
         </div>
       </div>

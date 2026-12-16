@@ -17,8 +17,8 @@ test('a counter bill stays findable and addable after several rounds, including 
     assert.equal(visibleOrders([bill], 'b1', { tab: 'running', search: 'takeaway' }).length, 1);
     const html = renderOrderCard(bill);
     assert.match(html, /TAKEAWAY/);
-    assert.match(html, /href="\/till\?join=second&amp;ref=INV-first"[^>]*>Add items/);
-    assert.doesNotMatch(html, />Tab management<\/a>/);
+    assert.match(html, /href="\/till\?join=second&amp;ref=INV-first"[^>]*>[^]*?<strong>Add items<\/strong>/);
+    assert.doesNotMatch(html, /<strong>Tab management</);
     assert.doesNotMatch(html, /for Table <|for Table\s*<|\?table=/);
   }
 });
@@ -31,7 +31,7 @@ test('adding to a released bill keeps its identity instead of joining the next t
   const current = renderOrderCard({ ...order, tableReleased: false, roundIds: ['old'] });
   assert.match(current, /href="\/till\?table=9"/);
   for (const blocked of [{ paymentStatus: 'paid' }, { paymentStatus: 'void' }, { heldForReview: true }]) {
-    assert.doesNotMatch(renderOrderCard({ ...order, ...blocked }), />Add items<\/a>/);
+    assert.doesNotMatch(renderOrderCard({ ...order, ...blocked }), /<strong>Add items</);
   }
 });
 
@@ -347,4 +347,18 @@ test('a released bill and the next customer\'s bill at the same table stay separ
   assert.deepEqual(byRef['ORD-NEW'].roundUuids, ['new-1'], 'the new customer\'s bill is untouched');
   assert.equal(cards.length, 3, 'the held round is a card of its own, on no bill');
   assert.ok(cards.find(card => card.id === 'late' && card.heldForReview));
+});
+
+test('the Actions menu offers only what applies, and Move/Refund only to an owner or manager', () => {
+  const bill = { id: 's9', ref: 'INV-BH001-004912', source: 'pos', status: 'completed', paymentStatus: 'paid', lines: [], totalMinor: 80000 };
+  const manager = renderOrderCard(bill, new Map(), { canCorrect: true });
+  assert.match(manager, /href="\/finance\?resolve=INV-BH001-004912&amp;do=move"/);
+  assert.match(manager, /href="\/finance\?resolve=INV-BH001-004912&amp;do=refund"/);
+  assert.doesNotMatch(manager, /data-void-sale|data-staff-discount/);
+  assert.doesNotMatch(renderOrderCard(bill, new Map(), { canCorrect: false }), /brc-actions/);
+  assert.doesNotMatch(renderOrderCard({ ...bill, paymentStatus: 'void', status: 'cancelled' }, new Map(), { canCorrect: true }), /brc-actions/);
+  const unpaid = renderOrderCard({ ...bill, status: 'PENDING_PAYMENT', paymentStatus: 'unpaid' }, new Map(), { canCorrect: true });
+  assert.match(unpaid, /data-void-sale="s9"/);
+  assert.match(unpaid, /data-settle-sale="s9"/);
+  assert.doesNotMatch(unpaid, /do=refund/);
 });

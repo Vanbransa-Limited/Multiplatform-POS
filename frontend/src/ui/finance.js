@@ -40,6 +40,13 @@ export class FinanceView {
       canCorrect: () => ['Owner', 'Manager'].includes(state.currentUser?.role),
       correct: (name, payload) => callFunction(name, payload),
     });
+    // Orders links a paid bill here: ?resolve=INV-…&do=move|refund opens it.
+    const link = new URLSearchParams(globalThis.location?.search || '');
+    if (link.get('resolve')) {
+      this.applyFinTab('resolve');
+      this.billResolution.openWhenLoaded(link.get('resolve'), ['move', 'refund'].includes(link.get('do')) ? link.get('do') : null);
+      window.history.replaceState(null, '', window.location.pathname);
+    }
     this.hoursReady = pullTradingHours().then(hours => {
       if (!this.disposed) this.hours = hours;
     }).catch(() => {});

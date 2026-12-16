@@ -4,6 +4,7 @@ import { isReceivable } from './takings.js';
 import { isAirtel, tenderLabel } from './tender.js';
 import { state } from '../context.js';
 import { createReceiptLookup } from './receipt-lookup.js';
+import { actionsMenuHtml, menuItem } from '../ui/bill-corrections.js';
 
 const LOCAL_QR_ORDERS_KEY = 'pos_local_customer_orders';
 
@@ -481,7 +482,36 @@ function renderSharedCard(order, images, tab, placed) {
   </article>`;
 }
 
-export function renderOrderCard(order, images) {
+const CORRECTORS = ['Owner', 'Manager'];
+
+/**
+ * What the card's Actions menu offers. Only what applies to this bill, so a
+ * paid bill never shows Void and a voided one shows nothing. Move and Refund
+ * open Bill Resolution, which holds the ledger the server checks them against.
+ */
+export function orderMenuItems(order, { paid, voided, addItemsHref, canCorrect }) {
+  if (voided) return [];
+  const id = escapeHtml(order.id);
+  const consolidated = order.roundIds?.length > 1;
+  if (paid) {
+    if (!canCorrect) return [];
+    const invoice = consolidated ? '' : (order.roundRefs?.[0] || order.ref);
+    const link = (action) => `/finance?resolve=${encodeURIComponent(invoice)}&do=${action}`;
+    return invoice
+      ? [menuItem({ icon: 'move', title: 'Move a payment', hint: 'It belongs to another bill', tone: 'gold', href: link('move') }),
+        menuItem({ icon: 'refund', title: 'Refund this bill', hint: 'Money went back to the customer', tone: 'red', href: link('refund') })]
+      : [menuItem({ icon: 'doc', title: 'Correct one of these bills', hint: `Opens Bill Resolution for ${order.roundRefs?.join(', ') || order.ref}`, href: `/finance?resolve=${encodeURIComponent(order.roundRefs?.[0] || order.ref)}` })];
+  }
+  const items = [];
+  if (addItemsHref) items.push(menuItem({ icon: 'plus', title: 'Add items', hint: order.tableNumber ? `Opens the till on Table ${order.tableNumber}` : 'Joins this bill on the till', href: addItemsHref }));
+  if (order.tabId !== undefined && order.roundIds) items.push(menuItem({ icon: 'minus', title: 'Remove an item', hint: 'Stock goes back', attrs: `data-edit-tab="${id}"` }));
+  items.push(menuItem({ icon: 'percent', title: 'Add Staff 20%', hint: 'For a round that went out without it', tone: 'gold', attrs: `data-staff-discount="${id}"` }));
+  if (!consolidated) items.push(menuItem({ icon: 'void', title: 'Void this bill', hint: 'Duplicate or rung by mistake', tone: 'red', attrs: `data-void-sale="${id}"` }));
+  if (order.tabId !== undefined && order.roundIds && order.tableNumber) items.push(menuItem({ icon: 'tab', title: 'Tab management', hint: `Merge or split Table ${order.tableNumber}'s tab`, href: '/tabs' }));
+  return items;
+}
+
+export function renderOrderCard(order, images, { canCorrect = CORRECTORS.includes(state.currentUser?.role) } = {}) {
   const fromTill = order.source === 'pos';
   const closed = ['completed', 'cancelled'].includes(String(order.status));
   const paid = order.paymentStatus === 'paid';
@@ -512,18 +542,12 @@ export function renderOrderCard(order, images) {
     : order.tableNumber && !order.tableReleased
       ? order.roundIds ? `/till?table=${encodeURIComponent(order.tableNumber)}` : ''
       : joinUuid ? `/till?join=${encodeURIComponent(joinUuid)}&ref=${encodeURIComponent(order.ref)}` : '';
+  const menu = fromTill ? orderMenuItems(order, { paid, voided, addItemsHref, canCorrect }) : [];
   const actions = fromTill
-    ? `<button type="button" class="co-print" data-invoice-sale="${escapeHtml(order.id)}">${isConsolidatedTable ? 'Consolidated invoice' : 'View invoice'}</button>
-       ${paid || voided || (order.roundIds?.length > 1) ? '' : `<button type="button" class="sec-btn co-void" data-void-sale="${escapeHtml(order.id)}" title="Void a duplicate or mistaken bill (owner or manager)" style="padding:6px 12px;font-size:12px;">Void bill</button>`}
-       ${paid || voided ? '' : `<button type="button" class="sec-btn" data-staff-discount="${escapeHtml(order.id)}" title="Add the Staff 20% to a round that went out without it" style="padding:6px 12px;font-size:12px;">Staff 20%</button>`}
-       ${paid || voided ? '' : `<button type="button" class="co-pay" data-settle-sale="${escapeHtml(order.id)}">${isConsolidatedTable ? `Pay consolidated bill (${order.roundIds.length})` : 'Pay now'}</button>`}
-       ${addItemsHref
-         ? `<a class="sec-btn" href="${escapeHtml(addItemsHref)}" style="padding:6px 12px;font-size:12px;text-decoration:none;">Add items</a>`
-         : ''}
-       ${!paid && !voided && order.tabId !== undefined && order.roundIds
-         ? `<button type="button" class="sec-btn" data-edit-tab="${escapeHtml(order.id)}" style="padding:6px 12px;font-size:12px;">Edit items</button>
-            ${order.tableNumber ? '<a class="sec-btn" href="/tabs" style="padding:6px 12px;font-size:12px;text-decoration:none;">Tab management</a>' : ''}`
-         : ''}
+    ? `${paid || voided ? '' : `<button type="button" class="co-pay" data-settle-sale="${escapeHtml(order.id)}">${isConsolidatedTable ? `Pay consolidated bill (${order.roundIds.length})` : 'Pay now'}</button>`}
+       <button type="button" class="co-print" data-invoice-sale="${escapeHtml(order.id)}">${isConsolidatedTable ? 'Consolidated invoice' : 'View invoice'}</button>
+       ${menu.length ? actionsMenuHtml({ id: order.id, title: `${order.ref}${order.tableNumber ? ` · Table ${order.tableNumber}` : ''}`, items: menu, small: true,
+         note: paid ? 'Owner and Manager only · every correction is audited' : '' }) : ''}
        <span class="co-meta" style="margin:0">${voided
          ? `Voided${order.voidReason ? ` · ${escapeHtml(order.voidReason)}` : ''}`
          : paid ? escapeHtml(tenderLabel(order.paymentMethod) || 'Payment recorded') : (isConsolidatedTable ? `${order.roundIds.length} bills consolidated${order.tableNumber ? ` for Table ${escapeHtml(order.tableNumber)}` : ''}` : 'Awaiting payment')}</span>`

@@ -248,3 +248,28 @@
   .brc-actions, .brc-actions-btn { width: 100%; justify-content: center; }
   .brc-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* Shared Actions menu: plain tiles by default, gold and red where it matters. */
+a.brc-item { text-decoration: none; }
+.brc-tile { background: rgba(255, 236, 210, 0.06); border: 1px solid rgba(180, 120, 60, 0.3); color: #d9c4a8; }
+.brc-item-gold .brc-tile { background: linear-gradient(145deg, #f0b450, #b8701f); border: 0; color: #1a1008; }
+.brc-actions-small .brc-actions-btn { min-height: 30px; padding: 0 8px 0 12px; border-radius: 6px; font-size: 11px; gap: 6px; }
+.brc-actions-small .brc-actions-btn svg { width: 12px; height: 12px; }
+.brc-actions-small .brc-menu:not(:modal) { left: 0; right: auto; width: 300px; }
+.brc-opts { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.brc-opts legend { margin-bottom: 6px; padding: 0; }
+.brc-opt { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 48px; padding: 10px 14px; box-sizing: border-box; border-radius: 12px; border: 1px solid rgba(180, 120, 60, 0.3); color: #d9c4a8; font-size: 14px; cursor: pointer; }
+.brc-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.brc-opt:has(input:checked) { border-color: #e8a535; background: rgba(232, 165, 53, 0.12); color: #f5ece0; }
+.brc-opt-red:has(input:checked) { border-color: rgba(243, 160, 140, 0.7); background: rgba(192, 74, 53, 0.12); }
+.brc-opt:has(input:focus-visible) { outline: 2px solid #e8a535; outline-offset: 2px; }
+.brc-note { font-size: 12px !important; color: #b99a78 !important; }
+@media (max-width: 767px) {
+  .brc-actions-small, .brc-actions-small .brc-actions-btn { width: auto; }
+  .brc-actions-small .brc-actions-btn { min-height: 44px; padding: 0 16px; font-size: 14px; }
+}
+.brc-menu:modal .brc-item:not(.brc-item-red):not(.brc-item-gold) { border-color: rgba(180, 120, 60, 0.25); background: rgba(255, 236, 210, 0.03); }
+/* An open menu must not be clipped by the order card or the board around it. */
+.co-card:has(.brc-menu[open]), .orders-board:has(.brc-menu[open]) { overflow: visible !important; }
+.co-card:has(.brc-menu[open]) { position: relative; z-index: 5; transform: none; }
+.co-card:has(.brc-menu[open]) .co-thumb { border-radius: 12px 0 0 12px; overflow: hidden; }
+.brc-menu.brc-up:not(:modal) { top: auto; bottom: calc(100% + 6px); }

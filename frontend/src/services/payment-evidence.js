@@ -135,3 +135,45 @@ export function ledgerEvidence(row, stkCheck = 'none') {
 export function combinedEvidence(a, b) {
   return a === b ? a : 'recorded';
 }
+
+/** Device payment rows ({ method, amount in KES }) as cents. */
+const deviceMinor = row => Math.round((Number(row.amount) || 0) * 100);
+// A payment moved to another bill stays behind at 0 (movePayment): a record, not money.
+const deviceMoney = rows => rows.filter(row => isReceivedMoney(row) && deviceMinor(row) > 0);
+// The till books credit and proforma sales COMPLETED; an unsettled receivable means nothing was paid.
+const recordedOnly = (rows, paid) => paid && !rows.some(row => CREDIT.has(upper(row.method)) && !row.settled_at);
+
+/**
+ * The status an invoice prints, from the device's payment rows for its sales
+ * ({ method, amount in KES, verified 1 | 0 | null }). Only received rows count
+ * as money; a sale marked paid with none on this device is never "confirmed".
+ */
+export function invoicePaymentStatus(totalMinor, rows = [], { paid = false, voided = false } = {}) {
+  const money = deviceMoney(rows);
+  const sum = list => list.reduce((total, row) => total + deviceMinor(row), 0);
+  // Same rule as the device's Financials view: 1 is proof, 0 the staff's word, null unknown.
+  const proof = row => ledgerEvidence({ method: row.method, verified: row.verified === 1 || row.verified === true ? true : row.verified === 0 || row.verified === false ? false : undefined });
+  const receivedMinor = sum(money);
+  const unverifiedMinor = sum(money.filter(row => proof(row) === 'recorded'));
+  const outstandingMinor = Math.max(0, totalMinor - receivedMinor);
+  const recorded = recordedOnly(rows, paid);
+  const label = voided ? 'VOIDED'
+    : !money.length ? (recorded ? EVIDENCE_LABEL.recorded : 'UNPAID')
+      : outstandingMinor > 0 ? 'PARTIALLY PAID'
+        : unverifiedMinor > 0 ? EVIDENCE_LABEL.recorded : 'PAID & CONFIRMED';
+  return { label, receivedMinor, outstandingMinor: money.length ? outstandingMinor : (recorded ? 0 : totalMinor), unverifiedMinor };
+}
+
+/**
+ * The Payment Mode and Ref an invoice prints beside its status, from the same
+ * money rows: a moved-away code is never shown as proof of payment, and no
+ * method is invented when this device has not received the rows yet.
+ */
+export function invoicePaymentDetails(rows = [], { paid = false, voided = false } = {}) {
+  const unique = list => [...new Set(list.filter(Boolean))].join(', ');
+  const money = deviceMoney(rows);
+  const mode = unique(money.map(row => row.method))
+    || (voided ? '—' : recordedOnly(rows, paid) ? 'Details not synced to this device'
+      : unique(rows.filter(row => CREDIT.has(upper(row.method))).map(row => row.method)) || 'UNPAID');
+  return { mode, references: unique(money.map(row => row.reference)) };
+}

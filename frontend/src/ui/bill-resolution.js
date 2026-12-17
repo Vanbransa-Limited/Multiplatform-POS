@@ -1,7 +1,9 @@
 import { escapeHtml as e } from '../services/print-receipt.js';
-import { money, renderReceiptDocument } from '../services/receipt-document.js';
+import { money, buildReceipt, renderReceiptDocument } from '../services/receipt-document.js';
 import { actionsMenuHtml, billCorrectionItems, bindActionMenus, openMoveSheet, openRefundSheet, openSheet, ICONS } from './bill-corrections.js';
-import { resolveBills, searchBills, billTimeline, receiptInputFor, reviewsByBill, keepRecords, documentProblem, BILL_STATES, REVIEW_OUTCOMES } from '../services/bill-resolution.js';
+import { resolveBills, searchBills, billTimeline, receiptInputFor, itemSummary, reviewsByBill, keepRecords, documentProblem, receiptBatches, billsForInvoices, BILL_STATES, REVIEW_OUTCOMES, PAID_STATES, MAX_LINKED_INVOICES as MAX_RECEIPT_BILLS } from '../services/bill-resolution.js';
+import { quickFinancialPeriod, tradingRange } from '../services/financial-period.js';
+import { createPeriodPicker } from './period-picker.js';
 
 const MAX_REVIEW_BILLS = 20;
 const TONE = { PAID_VERIFIED: '#3fb950', RECORDED_UNVERIFIED: '#e8a535', PENDING_VERIFICATION: '#e8a535', PARTIALLY_PAID: '#e8a535',
@@ -27,10 +29,11 @@ const newRequestId = () => `review-${globalThis.crypto.randomUUID()}`;
  * audit note. A bill's status always comes from the ledger, never from a review.
  */
 export class BillResolutionPanel {
-  constructor(container, { records, refresh, staffName, business, loadReviews, submitReview, canCorrect = () => false, correct, loadUnclaimed }) {
-    Object.assign(this, { container, records, refreshRecords: refresh, staffName, business, loadReviews, submitReview, canCorrect, correct, loadUnclaimed });
+  constructor(container, { records, refresh, staffName, business, loadReviews, submitReview, canCorrect = () => false, correct, loadUnclaimed, loadLines, hours = () => undefined }) {
+    Object.assign(this, { container, records, refreshRecords: refresh, staffName, business, loadReviews, submitReview, canCorrect, correct, loadUnclaimed, loadLines, hours });
     this.selected = new Set();
     this.query = '';
+    this.range = {};
     this.reviews = new Map();
     this.render();
   }
@@ -52,16 +55,24 @@ export class BillResolutionPanel {
           <span aria-hidden="true">🔍</span>
           <input type="search" id="br-query" placeholder="Invoice, M-Pesa code, table or phone" aria-label="Search bills" autocomplete="off" />
         </form>
+        <div class="br-filters">
+          <span id="br-period-slot"></span>
+          <button type="button" class="br-select-paid" id="br-select-paid" hidden></button>
+          <span id="br-pick-note" class="br-hint" role="status"></span>
+        </div>
         <div id="br-results"></div>
       </div>
       <section id="br-unclaimed" hidden></section>
       <div id="br-bar" class="br-bar" hidden role="region" aria-label="Selected bills">
         <strong id="br-selected"></strong>
+        <span id="br-chips" class="br-chips"></span>
         <button type="button" data-br-doc="receipt">Receipt</button>
         <button type="button" data-br-doc="payment_request">Payment request</button>
         <button type="button" id="br-review-open">Add review note</button>
         <button type="button" id="br-clear" aria-label="Clear selection">×</button>
+        <span id="br-batch-note" class="br-batch-note"></span>
       </div>
+      <section id="br-batches" class="br-batches" hidden aria-label="Receipts for the selected bills"></section>
       <div id="br-detail"></div>
       <dialog id="br-preview" aria-label="Document preview" style="width:min(820px,96vw);height:92vh;padding:0;border-radius:12px;border:1px solid #444;">
         <div style="display:flex;flex-direction:column;height:100%;">
@@ -69,6 +80,8 @@ export class BillResolutionPanel {
             <button type="button" id="br-print" style="font-weight:700;padding:8px 14px;">Print / Save as PDF</button>
             <button type="button" id="br-open" style="padding:8px 14px;">Open as page</button>
             <button type="button" id="br-close" style="padding:8px 14px;">Close</button>
+            <input type="text" id="br-group" maxlength="80" placeholder="Event or group, e.g. T's Graduation (optional)" aria-label="Event or group name printed on the receipt" style="flex:1;min-width:200px;padding:8px 10px;">
+            <span id="br-doc-note" style="font-size:12px;color:#8a5a00;width:100%;"></span>
             <span style="font-size:12px;color:#555;">Choose “Save as PDF” or Share in the print dialog to send it to the customer.</span>
           </div>
           <iframe id="br-frame" title="Document preview" sandbox="allow-same-origin allow-modals" style="flex:1;border:0;width:100%;background:#fff;"></iframe>
@@ -80,7 +93,26 @@ export class BillResolutionPanel {
     $('#br-refresh').addEventListener('click', () => this.refreshRecords());
     this.container.querySelectorAll('[data-br-tab]').forEach(tab => tab.addEventListener('click', () => this.showTab(tab.dataset.brTab)));
     if (unclaimedTab) void this.countUnclaimed();
-    $('#br-clear').addEventListener('click', () => { this.selected.clear(); this.search(this.query); });
+    $('#br-clear').addEventListener('click', () => { this.selected.clear(); $('#br-pick-note').textContent = ''; this.search(this.query); });
+    // The shared period picker, cut on this business's trading day like Orders. "All dates" keeps search unbounded.
+    this.periodPicker = createPeriodPicker({
+      presets: [['all', 'All dates'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'Past week']],
+      resolve: (key) => {
+        if (key === 'all') return { from: '', to: '' };
+        const period = quickFinancialPeriod(key, new Date(), this.hours());
+        return { from: period.start, to: period.end };
+      },
+      value: { preset: 'all' },
+      onChange: ({ from, to }) => this.setPeriod(from, to),
+    });
+    $('#br-period-slot').replaceWith(this.periodPicker.el);
+    $('#br-select-paid').addEventListener('click', () => this.selectAllPaid());
+    $('#br-chips').addEventListener('click', (event) => {
+      const id = event.target.closest('[data-br-unpick]')?.dataset.brUnpick;
+      if (id) { this.selected.delete(id); this.search(this.query); }
+    });
+    // The label only names the document; it is never stored or sent anywhere.
+    $('#br-group').addEventListener('input', () => this.renderDocument());
     $('#br-review-open').addEventListener('click', () => this.openReview());
     $('#br-unclaimed').addEventListener('click', (event) => {
       const code = event.target.closest('[data-unclaimed]')?.dataset.unclaimed;
@@ -106,7 +138,24 @@ export class BillResolutionPanel {
       const kind = event.target.closest('[data-brc]')?.dataset.brc;
       if (kind) this.openCorrection(kind);
     });
-    this.container.querySelectorAll('[data-br-doc]').forEach(btn => btn.addEventListener('click', () => this.preview(btn.dataset.brDoc)));
+    this.container.querySelectorAll('[data-br-doc]').forEach(btn => btn.addEventListener('click', () => {
+      // A selection that needs several receipts lists them first; one that fits opens straight away.
+      const plan = btn.dataset.brDoc === 'receipt' && this.receiptPlan();
+      if (plan && (plan.batches.length > 1 || plan.problems.length)) this.renderBatches(true);
+      else void this.preview(btn.dataset.brDoc);
+    }));
+    $('#br-batches').addEventListener('click', (event) => {
+      const n = event.target.closest('[data-br-batch]')?.dataset.brBatch;
+      if (n != null) void this.preview('receipt', new Set(this.receiptPlan().batches[Number(n)]?.bills.map(b => b.id) || []));
+      if (event.target.closest('[data-br-batches-close]')) $('#br-batches').hidden = true;
+    });
+    $('#br-status').addEventListener('click', (event) => {
+      if (!event.target.closest('[data-br-retry]') || !this.retry) return;
+      this.pending = this.retry;
+      this.retry = null;
+      $('#br-error').textContent = 'Refreshing records…';
+      void this.refreshRecords();
+    });
     $('#br-close').addEventListener('click', () => $('#br-preview').close());
     $('#br-print').addEventListener('click', () => $('#br-frame').contentWindow?.print());
     // Some tablet browsers print the whole app instead of a frame; a page of its own prints and shares cleanly.
@@ -157,12 +206,17 @@ export class BillResolutionPanel {
     this.query = String(query || '');
     const input = this.container.querySelector('#br-query');
     if (input && input.value !== this.query) input.value = this.query;
-    this.results = searchBills(this.bills || [], this.query);
+    // Every match in the period, not only the rows shown: Select all paid works on these.
+    this.allMatches = searchBills(this.bills || [], this.query, Infinity, this.range);
+    this.results = this.allMatches.slice(0, 50);
     const el = this.container.querySelector('#br-results');
-    if (!this.query.trim()) { el.innerHTML = '<p class="br-hint">Type an invoice number, M-Pesa code, table or the customer\'s full phone number. Every loaded bill is searched.</p>'; this.renderSelection(); return; }
+    const filtered = this.query.trim() || this.range.fromMs != null;
+    this.renderSelectAll(filtered);
+    if (!filtered) { el.innerHTML = '<p class="br-hint">Type an invoice number, M-Pesa code, table or the customer\'s full phone number, or pick a period. Every loaded bill is searched.</p>'; this.renderSelection(); return; }
     // An empty result before the ledger arrives would read as "no such bill".
     if (!this.loadedRecords) { el.innerHTML = '<p class="br-hint">Records are still loading…</p>'; return; }
-    el.innerHTML = this.results.length ? `<div class="br-list" role="table" aria-label="Bills">
+    const more = this.allMatches.length - this.results.length;
+    el.innerHTML = this.results.length ? `${more > 0 ? `<p class="br-hint" data-br-more>Showing the newest 50 of ${this.allMatches.length} matching bills. Narrow the search or the period to see the rest; Select all paid picks every match.</p>` : ''}<div class="br-list" role="table" aria-label="Bills">
         <div class="br-row br-row-head" role="row"><span></span><span>INVOICE</span><span>TABLE</span><span>STAFF · TIME</span><span>TOTAL</span><span>STATUS</span><span></span></div>
         ${this.results.map((b) => `<div class="br-row" role="row" data-br-row="${e(b.id)}" data-br-detail="${e(b.id)}" tabindex="0">
           <label class="br-pick"><input type="checkbox" data-br-pick="${e(b.id)}" aria-label="Select ${e(b.invoiceNumber)}" ${this.selected.has(b.id) ? 'checked' : ''}></label>
@@ -202,6 +256,72 @@ export class BillResolutionPanel {
     const n = this.selected.size;
     this.container.querySelector('#br-selected').textContent = `${n} bill${n === 1 ? '' : 's'} selected`;
     this.container.querySelector('#br-bar').hidden = n === 0;
+    // Selections outlive a search, so each picked bill stays listed and can be dropped from here.
+    const picked = (this.bills || []).filter(b => this.selected.has(b.id));
+    this.container.querySelector('#br-chips').innerHTML = picked.map(b => `<span class="br-chip">${e(b.invoiceNumber)}
+      <button type="button" data-br-unpick="${e(b.id)}" aria-label="Remove ${e(b.invoiceNumber)}">✕</button></span>`).join('');
+    // Said before anything is printed: one receipt per branch, at most MAX bills each.
+    const { batches, problems } = this.receiptPlan();
+    const branches = new Set(batches.map(b => b.branchId)).size;
+    this.container.querySelector('#br-batch-note').textContent = batches.length > 1 || problems.length
+      ? `Receipt makes ${batches.length} receipt${batches.length === 1 ? '' : 's'}${branches > 1 ? `, one per branch (${branches} branches)` : ''}, up to ${MAX_RECEIPT_BILLS} bills each.${problems.length ? ` ${problems.length === 1 ? 'One group' : `${problems.length} groups`} cannot be receipted.` : ''}` : '';
+    if (!this.container.querySelector('#br-batches').hidden) this.renderBatches();
+  }
+
+  /** The receipts the current selection needs (see receiptBatches). */
+  receiptPlan() {
+    return receiptBatches((this.bills || []).filter(b => this.selected.has(b.id)), this.bills || []);
+  }
+
+  /** Lists the receipts for a large or multi-branch selection, each previewed on its own. */
+  async renderBatches(open = false) {
+    const el = this.container.querySelector('#br-batches');
+    const { batches, problems } = this.receiptPlan();
+    if (!batches.length && !problems.length) { el.hidden = true; return; }
+    if (open) el.hidden = false;
+    const names = new Map(await Promise.all([...new Set(batches.map(b => b.branchId))]
+      .map(async id => [id, (id && (await this.business(id).catch(() => null))?.branch) || (id ? 'Branch' : 'No branch recorded')])));
+    el.innerHTML = `<div class="br-batches-head"><strong>${batches.length} receipt${batches.length === 1 ? '' : 's'} for ${this.selected.size} selected bill${this.selected.size === 1 ? '' : 's'}</strong>
+        <button type="button" data-br-batches-close aria-label="Close receipt list">×</button></div>
+      <p class="br-hint">One receipt cannot mix branches or hold more than ${MAX_RECEIPT_BILLS} bills. Bills that share a payment always stay on the same receipt.</p>
+      ${batches.map((batch, i) => `<div class="br-batch-row"><span><strong>Receipt ${i + 1} of ${batches.length}</strong> · ${e(names.get(batch.branchId))} · ${batch.size} bill${batch.size === 1 ? '' : 's'}
+          <small>${e(batch.bills[0].invoiceNumber)}${batch.bills.length > 1 ? ` – ${e(batch.bills[batch.bills.length - 1].invoiceNumber)}` : ''}</small></span>
+          <button type="button" data-br-batch="${i}">Preview receipt ${i + 1}</button></div>`).join('')}
+      ${problems.map(p => `<p role="alert" class="br-batch-problem">${e(p.invoices.join(', '))} ${e(p.why)}. Choose fewer of these bills, or open them in Bill Resolution one at a time.</p>`).join('')}`;
+  }
+
+  /** Picks the shared period: a trading-day window on this business's hours, or none for "All dates". */
+  setPeriod(from, to) {
+    this.range = {};
+    if (from && to) {
+      const window = tradingRange(from, to, 'full', this.hours());
+      this.range = { fromMs: Number(window.from), toMs: Number(window.to) };
+    }
+    this.container.querySelector('#br-pick-note').textContent = '';
+    this.search(this.query);
+  }
+
+  renderSelectAll(filtered) {
+    const btn = this.container.querySelector('#br-select-paid');
+    const paid = filtered ? (this.allMatches || []).filter(b => PAID_STATES.has(b.state)) : [];
+    btn.hidden = !paid.length;
+    btn.textContent = `Select all paid (${paid.length})`;
+  }
+
+  /**
+   * Every paid-in-full match in the current search and period. Bills that are
+   * not paid in full are never picked here; the note says what was left out and why.
+   */
+  selectAllPaid() {
+    const left = new Map();
+    let added = 0;
+    for (const b of this.allMatches || []) {
+      if (PAID_STATES.has(b.state)) { if (!this.selected.has(b.id)) added += 1; this.selected.add(b.id); }
+      else left.set(BILL_STATES[b.state], (left.get(BILL_STATES[b.state]) || 0) + 1);
+    }
+    this.container.querySelector('#br-pick-note').textContent = `Added ${added} paid bill${added === 1 ? '' : 's'}.${left.size
+      ? ` Left out: ${[...left].map(([label, count]) => `${count} ${label.toLowerCase()}`).join(', ')}.` : ''}`;
+    this.search(this.query);
   }
 
   renderDetail(id) {
@@ -260,6 +380,24 @@ export class BillResolutionPanel {
     if (!this.pending || !this.loadedRecords) return;
     const { query, action } = this.pending;
     this.pending = null;
+    if (action === 'receipt') {
+      // Orders names the bills; the receipt is drawn only from the ledger loaded here.
+      // Every bill the link names, or no receipt: a partial one would understate what the customer paid for.
+      const { bills, missing, ambiguous } = billsForInvoices(query, this.bills);
+      if (missing.length || ambiguous.length || !bills.length) {
+        const why = [missing.length && `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in the records loaded here`,
+          ambiguous.length && `${ambiguous.join(', ')} matches more than one bill`].filter(Boolean).join('; ') || 'the link named no bills';
+        this.retry = { query, action };
+        const slot = this.container.querySelector('#br-error');
+        slot.innerHTML = `${e(bills.length ? `The receipt was not opened: ${why}. A receipt never leaves out a bill you asked for.` : `The receipt could not be opened: ${why}.`)}
+          <button type="button" class="fin-dark-btn" data-br-retry>Refresh and try again</button>`;
+        return;
+      }
+      for (const b of bills) this.selected.add(b.id);
+      this.search(bills.length === 1 ? bills[0].invoiceNumber : '');
+      void this.preview('receipt');
+      return;
+    }
     const wanted = query.trim().toUpperCase();
     const bill = this.bills.find(b => String(b.invoiceNumber).toUpperCase() === wanted);
     if (!bill) return;
@@ -365,7 +503,8 @@ export class BillResolutionPanel {
     form.elements.bill.focus();
   }
 
-  preview(kind) {
+  /** Previews a document for the selected bills, or for one receipt of a split selection (`ids`). */
+  async preview(kind, ids = this.selected) {
     this.renderStatus();
     const problem = this.documentProblem();
     const errorSlot = this.container.querySelector('#br-error');
@@ -376,14 +515,51 @@ export class BillResolutionPanel {
       if (notice) notice.style.outline = '2px solid #e8a535';
       return;
     }
+    if (this.previewing) return;
+    this.previewing = true;
+    errorSlot.textContent = 'Preparing document…';
     try {
-      const chosen = this.bills.filter(b => this.selected.has(b.id));
-      const input = receiptInputFor(chosen, this.bills, { kind, business: this.business(), issuedAt: new Date().toISOString() });
-      this.container.querySelector('#br-frame').srcdoc = renderReceiptDocument(input);
+      const chosen = this.bills.filter(b => ids.has(b.id));
+      const input = receiptInputFor(chosen, this.bills, { kind, business: null, issuedAt: new Date().toISOString() });
+      input.business = await this.business(input.branchId);
+      let note = '';
+      if (input.saleIds && this.loadLines) {
+        const included = this.bills.filter(b => input.saleIds.includes(b.id));
+        try {
+          const { items, missing } = itemSummary(included, await this.loadLines(input.saleIds), this.loadedRecords.tenantId);
+          if (missing.length) note = `Item summary left out: the items for ${missing.join(', ')} could not be read. Payments and totals are unaffected.`;
+          else input.items = items;
+        } catch {
+          note = 'Item summary left out: the item lines could not be read from the server. Payments and totals are unaffected.';
+        }
+      }
+      if (input.kind === 'receipt') {
+        const added = this.bills.filter(b => input.saleIds?.includes(b.id) && !ids.has(b.id)).map(b => b.invoiceNumber);
+        const built = buildReceipt(input);
+        note = [added.length && `Also on this receipt: ${added.join(', ')}. One payment covered ${added.length === 1 ? 'it' : 'them'} and the bills you chose, and a receipt always shows the whole payment.`,
+          built.title === 'PAYMENT STATEMENT' && built.totals.outstandingMinor === 0 && 'Titled Payment statement because it lists more than one payment. Nothing is outstanding.',
+          note].filter(Boolean).join(' ');
+      }
+      this.docInput = input;
+      const groupField = this.container.querySelector('#br-group');
+      groupField.value = '';
+      groupField.hidden = input.kind !== 'receipt';
+      this.container.querySelector('#br-doc-note').textContent = note;
+      this.renderDocument();
+      errorSlot.textContent = '';
       this.container.querySelector('#br-preview').showModal();
     } catch (error) {
       errorSlot.textContent = error.message;
+    } finally {
+      this.previewing = false;
     }
+  }
+
+  /** Draws the previewed document with the optional event or group name; amounts never change. */
+  renderDocument() {
+    if (!this.docInput) return;
+    const group = this.docInput.kind === 'receipt' ? this.container.querySelector('#br-group').value : '';
+    this.container.querySelector('#br-frame').srcdoc = renderReceiptDocument({ ...this.docInput, group });
   }
 
   /** A manager's note on the selected bills. It never changes a bill, payment or balance. */

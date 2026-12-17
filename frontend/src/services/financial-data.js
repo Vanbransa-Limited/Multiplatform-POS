@@ -3,6 +3,7 @@ import { db } from '../db/schema.js';
 import { currentClaims, getFirebase } from './firebase.js';
 import { financialSnapshot } from './financial-snapshot.js';
 import { tradingDayConfig } from './financial-period.js';
+import { readSaleChildren } from './sale-history.js';
 
 /** Manager bill reviews: notes kept beside a bill, never part of its ledger status. */
 export async function loadBillReviews() {
@@ -13,6 +14,14 @@ export async function loadBillReviews() {
   const snapshot = await getDocsFromServer(query(collection(fb.dbInstance, 'audit_logs'),
     where('tenantId', '==', String(claims.tenant_id)), where('action', '==', 'bill.reviewed')));
   return snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+}
+
+/** The server's recorded order lines for these sales, for a receipt's item summary. Throws when offline. */
+export async function loadSaleLines(saleIds) {
+  const [fb, claims] = await Promise.all([getFirebase(), currentClaims()]);
+  if (!fb || !claims?.tenant_id) throw new Error('Item lines need a connection to the server.');
+  const { docs } = await readSaleChildren(fb, String(claims.tenant_id), 'sale_lines', saleIds);
+  return docs.map(doc => ({ ...doc.data(), id: doc.id }));
 }
 
 /** Use the signed-in tenant, exactly as the M-Pesa viewer does. Reads never create sale records. */

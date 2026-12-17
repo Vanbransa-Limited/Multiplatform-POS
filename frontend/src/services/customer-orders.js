@@ -500,10 +500,15 @@ export function orderMenuItems(order, { paid, voided, addItemsHref, canCorrect }
     if (!canCorrect) return [];
     const invoice = consolidated ? '' : (order.roundRefs?.[0] || order.ref);
     const link = (action) => `/finance?resolve=${encodeURIComponent(invoice)}&do=${action}`;
+    // A receipt is read from the server's ledger in Bill Resolution; opening it records nothing.
+    const rounds = order.roundRefs?.length ? order.roundRefs : [order.ref];
+    const receipt = menuItem({ icon: 'doc', title: invoice ? 'Payment receipt' : 'Consolidated receipt',
+      hint: invoice ? 'A4 receipt from the payment records' : `One receipt for ${rounds.join(', ')}`,
+      href: `/finance?resolve=${encodeURIComponent(invoice || rounds.join(','))}&do=receipt` });
     return invoice
-      ? [menuItem({ icon: 'move', title: 'Move a payment', hint: 'It belongs to another bill', tone: 'gold', href: link('move') }),
+      ? [receipt, menuItem({ icon: 'move', title: 'Move a payment', hint: 'It belongs to another bill', tone: 'gold', href: link('move') }),
         menuItem({ icon: 'refund', title: 'Refund this bill', hint: 'Money went back to the customer', tone: 'red', href: link('refund') })]
-      : [menuItem({ icon: 'doc', title: 'Correct one of these bills', hint: `Opens Bill Resolution for ${order.roundRefs?.join(', ') || order.ref}`, href: `/finance?resolve=${encodeURIComponent(order.roundRefs?.[0] || order.ref)}` })];
+      : [receipt, menuItem({ icon: 'doc', title: 'Correct one of these bills', hint: `Opens Bill Resolution for ${order.roundRefs?.join(', ') || order.ref}`, href: `/finance?resolve=${encodeURIComponent(order.roundRefs?.[0] || order.ref)}` })];
   }
   const items = [];
   if (addItemsHref) items.push(menuItem({ icon: 'plus', title: 'Add items', hint: order.tableNumber ? `Opens the till on Table ${order.tableNumber}` : 'Joins this bill on the till', href: addItemsHref }));

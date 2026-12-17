@@ -135,3 +135,28 @@ export function ledgerEvidence(row, stkCheck = 'none') {
 export function combinedEvidence(a, b) {
   return a === b ? a : 'recorded';
 }
+
+/**
+ * The status an invoice prints, from the device's payment rows for its sales
+ * ({ method, amount in KES, verified 1 | 0 | null }). Only received rows count
+ * as money; a sale marked paid with none on this device is never "confirmed".
+ */
+export function invoicePaymentStatus(totalMinor, rows = [], { paid = false, voided = false } = {}) {
+  const minor = row => Math.round((Number(row.amount) || 0) * 100);
+  // A payment moved to another bill stays behind at 0 (movePayment): a record, not money.
+  const money = rows.filter(row => isReceivedMoney(row) && minor(row) > 0);
+  const sum = list => list.reduce((total, row) => total + minor(row), 0);
+  // Same rule as the device's Financials view: 1 is proof, 0 the staff's word, null unknown.
+  const proof = row => ledgerEvidence({ method: row.method, verified: row.verified === 1 || row.verified === true ? true : row.verified === 0 || row.verified === false ? false : undefined });
+  const receivedMinor = sum(money);
+  const unverifiedMinor = sum(money.filter(row => proof(row) === 'recorded'));
+  const outstandingMinor = Math.max(0, totalMinor - receivedMinor);
+  // The till books credit and proforma sales COMPLETED; an unsettled receivable means nothing was paid.
+  const owed = rows.some(row => CREDIT.has(upper(row.method)) && !row.settled_at);
+  const recordedOnly = paid && !owed;
+  const label = voided ? 'VOIDED'
+    : !money.length ? (recordedOnly ? EVIDENCE_LABEL.recorded : 'UNPAID')
+      : outstandingMinor > 0 ? 'PARTIALLY PAID'
+        : unverifiedMinor > 0 ? EVIDENCE_LABEL.recorded : 'PAID & CONFIRMED';
+  return { label, receivedMinor, outstandingMinor: money.length ? outstandingMinor : (recordedOnly ? 0 : totalMinor), unverifiedMinor };
+}

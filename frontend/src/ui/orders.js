@@ -14,6 +14,7 @@ import { quickFinancialPeriod, tradingRange } from '../services/financial-period
 import { pullTradingHours, cachedTradingHours } from '../services/trading-hours';
 import { pullStaff } from '../services/staff';
 import { isReceivable } from '../services/takings';
+import { invoicePaymentStatus } from '../services/payment-evidence';
 import { mergeTabLines } from '../services/tabs';
 import { removeTabLine, freeSettledTab } from '../services/tab-edit';
 import { MpesaService } from '../services/mpesa';
@@ -42,6 +43,22 @@ import { createPeriodPicker } from './period-picker.js';
 
 /** Cards are large, so a page holds fewer of them than a table row list. */
 const ORDER_CARDS_PER_PAGE = 8;
+
+/**
+ * Opens one document as a page of its own (the Receipt Centre's "Open as page")
+ * and prints it there, so "Save as PDF" gets the whole document named by its
+ * <title>. Some tablet browsers print the whole app from a hidden frame; a page
+ * prints and shares cleanly. The policy lets only the print call run, never the copied markup.
+ */
+function openStandalone(title, head, body) {
+  const nonce = crypto.randomUUID();
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${nonce}'">
+    <title>${escapeHtml(title)}</title>${head}<script nonce="${nonce}">addEventListener('load', () => print());</script></head><body>${body}</body></html>`;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  if (!window.open(url, '_blank')) showNotification('Allow pop-ups for this site to download the invoice.', 'error');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 
 export class OrdersView {
   constructor(container) {
@@ -462,7 +479,10 @@ export class OrdersView {
               <button id="orders-format-58" style="background: var(--color-primary, #e8a535); color: #000; border: none; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 700; cursor: pointer;">58mm</button>
               <button id="orders-format-80" style="background: rgba(255,255,255,0.1); color: #fff; border: 1px solid var(--border-color); padding: 6px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;">80mm</button>
             </div>
-            <div style="display: flex; gap: 10px;">
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end;">
+              <button id="orders-modal-download" title="Opens the print dialog: choose Save as PDF. Does not mark the order printed." style="background: rgba(255,255,255,0.1); color: #fff; border: 1px solid var(--border-color); padding: 8px 16px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;">
+                ⬇️ Download PDF
+              </button>
               <button id="orders-modal-print" style="background: #10b981; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px;">
                 🖨️ Print
               </button>
@@ -1140,6 +1160,15 @@ export class OrdersView {
         showNotification('Receipt printed — transaction complete.', 'success');
       });
     }
+
+    // A copy of the invoice only: unlike Print it records nothing, so it never completes an order.
+    document.getElementById('orders-modal-download')?.addEventListener('click', () => {
+      const paper = document.getElementById('orders-receipt-paper');
+      if (!paper?.innerHTML.trim()) return;
+      openStandalone(this.invoiceFileName || 'Invoice',
+        `<style>@page { margin: 10mm; } body { margin: 0; font-family: monospace; } #p { max-width: ${paper.style.maxWidth || '280px'}; margin: 0 auto; }</style>`,
+        `<div id="p">${paper.innerHTML}</div>`);
+    });
 
     const fmt58 = document.getElementById('orders-format-58');
     const fmt80 = document.getElementById('orders-format-80');
@@ -2044,7 +2073,7 @@ export class OrdersView {
     }
 
     let lines = await db.sale_lines.where('sale_id').anyOf(rounds.map((round) => round.id)).toArray();
-    const payment = await db.payments.where('sale_id').equals(sale.id).first();
+    const payments = await db.payments.where('sale_id').anyOf(rounds.map((round) => round.id)).toArray();
     const etr = await etrFor(sale.id);
     this.invoiceOrderId = saleId;
     this.invoiceSaleIds = rounds.map((round) => round.id);
@@ -2086,7 +2115,14 @@ export class OrdersView {
     if (!paper) return;
 
     const invNo = sale.invoice_no || `INV-${sale.id.substring(0, 8).toUpperCase()}`;
-    const pmtMethod = payment ? payment.method : 'CASH';
+    this.invoiceFileName = `Invoice ${isTab ? order.ref : invNo}`;
+    // The status comes from the payment rows, never from the sale's paid flag alone.
+    const pay = invoicePaymentStatus(Math.round((Number(sale.grand_total) || 0) * 100), payments,
+      { paid, voided: rounds.every((round) => round.status === 'VOIDED') });
+    const received = payments.filter((row) => !isReceivable(row.method));
+    const pmtMethod = [...new Set((received.length ? received : payments).map((row) => row.method))].join(', ') || 'UNPAID';
+    const refs = [...new Set(received.map((row) => row.reference).filter(Boolean))].join(', ');
+    const money = (minor) => `KES ${(minor / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     paper.innerHTML = `
       <div style="text-align: center; margin-bottom: 12px;">
@@ -2148,17 +2184,20 @@ export class OrdersView {
           <span>KES ${isTab ? Number(sale.tax_total).toFixed(2) : sale.tax_total ? sale.tax_total.toFixed(2) : (sale.grand_total * 0.16).toFixed(2)}</span>
         </div>
         <div style="display: flex; justify-content: space-between; font-weight: 800; font-size: 15px; margin-top: 4px; padding-top: 4px; border-top: 1px solid #000;">
-          <span>${isTab ? 'TOTAL DUE:' : 'TOTAL PAID:'}</span>
-          <span>KES ${(Number(!isTab && rounds.length === 1 && payment ? payment.amount : sale.grand_total) || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
+          <span>${pay.label === 'UNPAID' ? 'TOTAL DUE:' : pay.label === 'PARTIALLY PAID' || pay.label === 'VOIDED' ? 'TOTAL:' : 'TOTAL PAID:'}</span>
+          <span>KES ${(Number(sale.grand_total) || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</span>
         </div>
+        ${pay.label === 'PARTIALLY PAID' ? `<div style="display: flex; justify-content: space-between;"><span>Received:</span><span>${money(pay.receivedMinor)}</span></div>
+        <div style="display: flex; justify-content: space-between; font-weight: 800;"><span>BALANCE DUE:</span><span>${money(pay.outstandingMinor)}</span></div>` : ''}
       </div>
 
       <div style="border-top: 1px dashed #666; margin: 8px 0;"></div>
 
       <div style="font-size: 13px;">
-        <div><b>Payment Mode:</b> ${isTab ? 'UNPAID' : pmtMethod}</div>
-        ${!isTab && payment && payment.reference ? `<div><b>Ref:</b> ${payment.reference}</div>` : ''}
-        <div><b>Status:</b> ${isTab ? 'UNPAID' : 'PAID &amp; CONFIRMED'}</div>
+        <div><b>Payment Mode:</b> ${escapeHtml(pmtMethod)}</div>
+        ${refs ? `<div><b>Ref:</b> ${escapeHtml(refs)}</div>` : ''}
+        <div><b>Status:</b> ${escapeHtml(pay.label)}</div>
+        ${pay.unverifiedMinor > 0 && pay.label === 'PARTIALLY PAID' ? `<div>Of which recorded — unverified: ${money(pay.unverifiedMinor)}</div>` : ''}
       </div>
 
       <div style="border-top: 1px dashed #666; margin: 8px 0;"></div>

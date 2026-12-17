@@ -88,8 +88,11 @@ export function bindActionMenus(root) {
         menu.style.top = `${Math.max(8, below ? at.bottom + 8 : at.top - 8 - box.height)}px`;
         const left = menu.closest('.brc-actions-small') ? at.left : at.right - box.width;
         menu.style.left = `${Math.min(Math.max(8, left), window.innerWidth - box.width - 8)}px`;
-        // Pinned to the screen, so it would drift off its button on scroll.
-        window.addEventListener('scroll', close, { once: true, capture: true });
+        // Pinned to the screen, so it would drift off its button on scroll. Only a scroll that moves the
+        // button counts: a search box resetting its own text scroll as focus leaves it closed the menu at once.
+        const drift = (event) => { if (event.target === document || event.target.contains?.(button)) close(); };
+        window.addEventListener('scroll', drift, { capture: true });
+        menu.addEventListener('close', () => window.removeEventListener('scroll', drift, { capture: true }), { once: true });
       }
       button.setAttribute('aria-expanded', 'true');
       menu.querySelector('.brc-item')?.focus();

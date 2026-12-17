@@ -3,7 +3,7 @@ import { db } from '../db/schema.js';
 import { createMobileFilters } from './mobile-filters.js';
 import { showNotification, state } from '../context.js';
 import { BillResolutionPanel } from './bill-resolution.js';
-import { loadFinancialSnapshot, loadBillReviews } from '../services/financial-data.js';
+import { loadFinancialSnapshot, loadBillReviews, loadSaleLines } from '../services/financial-data.js';
 import { callFunction } from '../services/firebase.js';
 import { pullStaff } from '../services/staff.js';
 import { financialAnswer, timestamp, paymentAttemptLabel } from '../services/financial-snapshot.js';
@@ -33,7 +33,9 @@ export class FinanceView {
       records: () => this.currentMetrics?.records,
       refresh: () => this.loadMetrics(),
       staffName: id => (this.staffNameResolver ? this.staffNameResolver({ staff_id: id }) : id || 'Staff'),
-      business: () => ({ name: state.currentTenant?.trading_name || '', branch: state.currentBranch?.name || '',
+      // The header names the branch the bills were rung on, not this device's.
+      business: async branchId => ({ name: state.currentTenant?.trading_name || '',
+        branch: (branchId && (await db.branches.get(branchId).catch(() => null))?.name) || state.currentBranch?.name || '',
         kraPin: state.currentTenant?.kra_pin || '', phone: state.currentTenant?.phone || '' }),
       loadReviews: loadBillReviews,
       submitReview: payload => callFunction('recordBillReview', payload),
@@ -41,12 +43,14 @@ export class FinanceView {
       canCorrect: () => ['Owner', 'Manager'].includes(state.currentUser?.role),
       correct: (name, payload) => callFunction(name, payload),
       loadUnclaimed: () => callFunction('listUnclaimedMpesa', { days: 14 }),
+      loadLines: loadSaleLines,
+      hours: () => this.hours,
     });
-    // Orders links a paid bill here: ?resolve=INV-…&do=move|refund opens it.
+    // Orders links a paid bill here: ?resolve=INV-…&do=move|refund|receipt opens it (receipt takes INV-…,INV-…).
     const link = new URLSearchParams(globalThis.location?.search || '');
     if (link.get('resolve')) {
       this.applyFinTab('resolve');
-      this.billResolution.openWhenLoaded(link.get('resolve'), ['move', 'refund'].includes(link.get('do')) ? link.get('do') : null);
+      this.billResolution.openWhenLoaded(link.get('resolve'), ['move', 'refund', 'receipt'].includes(link.get('do')) ? link.get('do') : null);
       window.history.replaceState(null, '', window.location.pathname);
     }
     this.hoursReady = pullTradingHours().then(hours => {

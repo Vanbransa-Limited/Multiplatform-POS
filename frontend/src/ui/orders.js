@@ -14,7 +14,7 @@ import { quickFinancialPeriod, tradingRange } from '../services/financial-period
 import { pullTradingHours, cachedTradingHours } from '../services/trading-hours';
 import { pullStaff } from '../services/staff';
 import { isReceivable } from '../services/takings';
-import { invoicePaymentStatus } from '../services/payment-evidence';
+import { invoicePaymentStatus, invoicePaymentDetails } from '../services/payment-evidence';
 import { mergeTabLines } from '../services/tabs';
 import { removeTabLine, freeSettledTab } from '../services/tab-edit';
 import { MpesaService } from '../services/mpesa';
@@ -2117,11 +2117,9 @@ export class OrdersView {
     const invNo = sale.invoice_no || `INV-${sale.id.substring(0, 8).toUpperCase()}`;
     this.invoiceFileName = `Invoice ${isTab ? order.ref : invNo}`;
     // The status comes from the payment rows, never from the sale's paid flag alone.
-    const pay = invoicePaymentStatus(Math.round((Number(sale.grand_total) || 0) * 100), payments,
-      { paid, voided: rounds.every((round) => round.status === 'VOIDED') });
-    const received = payments.filter((row) => !isReceivable(row.method));
-    const pmtMethod = [...new Set((received.length ? received : payments).map((row) => row.method))].join(', ') || 'UNPAID';
-    const refs = [...new Set(received.map((row) => row.reference).filter(Boolean))].join(', ');
+    const flags = { paid, voided: rounds.every((round) => round.status === 'VOIDED') };
+    const pay = invoicePaymentStatus(Math.round((Number(sale.grand_total) || 0) * 100), payments, flags);
+    const { mode: pmtMethod, references: refs } = invoicePaymentDetails(payments, flags);
     const money = (minor) => `KES ${(minor / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     paper.innerHTML = `

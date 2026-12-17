@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveBills, searchBills, receiptInputFor, itemSummary, PAID_STATES } from './bill-resolution.js';
+import { resolveBills, searchBills, receiptInputFor, itemSummary, receiptBatches, billsForInvoices, PAID_STATES } from './bill-resolution.js';
 import { buildReceipt, renderReceiptDocument } from './receipt-document.js';
 import { orderMenuItems, saleAsOrder } from './customer-orders.js';
 
@@ -263,4 +263,134 @@ test('a trading-day period keeps the night together: 05:59 the next morning is i
   } finally {
     if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev;
   }
+});
+
+// Review fixes on PR #30.
+
+const paidDay = (n, branchOf = () => 'b1') => {
+  const sales = Array.from({ length: n }, (_, i) => sale(i + 1, 100, { branchId: branchOf(i) }));
+  return run({ sales, payments: sales.map((s, i) => mpesa(s.id, 100, `TESTBAT${String(i).padStart(3, '0')}`)) });
+};
+// Every batch must print, and together they must cover each selected bill exactly once.
+const printAll = (plan, bills) => plan.batches.map(batch => buildReceipt(receiptInputFor(batch.bills, bills, { kind: 'receipt', business })));
+const covered = plan => plan.batches.flatMap(batch => batch.bills.map(b => b.id)).sort();
+
+test('75 paid bills on one branch: Receipt splits them into 60 + 15, each one prints, none dropped or repeated', () => {
+  const bills = paidDay(75);
+  const plan = receiptBatches(bills, bills);
+  assert.deepEqual(plan.batches.map(b => b.size), [60, 15]);
+  assert.deepEqual(plan.problems, []);
+  assert.deepEqual(covered(plan), bills.map(b => b.id).sort());
+  assert.deepEqual(printAll(plan, bills).map(r => r.invoices.length), [60, 15]);
+  // The cap itself is unchanged.
+  assert.throws(() => receiptInputFor(bills, bills, { kind: 'receipt', business }), /more than 60 bills/);
+});
+
+test('exactly 60 bills is one receipt; 61 is two', () => {
+  const sixty = paidDay(60);
+  assert.deepEqual(receiptBatches(sixty, sixty).batches.map(b => b.size), [60]);
+  assert.equal(buildReceipt(receiptInputFor(sixty, sixty, { kind: 'receipt', business })).invoices.length, 60);
+  const sixtyOne = paidDay(61);
+  assert.deepEqual(receiptBatches(sixtyOne, sixtyOne).batches.map(b => b.size), [60, 1]);
+});
+
+test('paid bills on two branches: one receipt per branch, each headed by its own branch', () => {
+  const bills = paidDay(10, i => (i % 2 ? 'b2' : 'b1'));
+  const plan = receiptBatches(bills, bills);
+  assert.deepEqual(plan.batches.map(b => [b.branchId, b.size]), [['b1', 5], ['b2', 5]]);
+  assert.deepEqual(covered(plan), bills.map(b => b.id).sort());
+  for (const batch of plan.batches) {
+    const input = receiptInputFor(batch.bills, bills, { kind: 'receipt', business });
+    assert.equal(input.branchId, batch.branchId);
+  }
+  assert.throws(() => receiptInputFor(bills, bills, { kind: 'receipt', business }), /different branches/);
+});
+
+test('bills that share a payment stay on one receipt, even at a batch boundary', () => {
+  const sales = Array.from({ length: 61 }, (_, i) => sale(i + 1, 100));
+  const shared = { providerTransactionId: 'TESTBND001', verified: true, receiptAllocationId: 'alloc-bnd', receiptLimitMinor: 20000 };
+  const payments = [...sales.slice(0, 59).map((s, i) => mpesa(s.id, 100, `TESTBND${String(i + 100)}`)),
+    pay('s60', 'mpesa', 100, shared), pay('s61', 'mpesa', 100, shared)];
+  const bills = run({ sales, payments });
+  const plan = receiptBatches(bills, bills);
+  assert.deepEqual(plan.batches.map(b => b.size), [59, 2]);
+  assert.deepEqual(printAll(plan, bills).map(r => r.invoices.length), [59, 2]);
+  // Picking only one of the pair still counts the other, which the receipt adds.
+  assert.deepEqual(receiptBatches([bills.find(b => b.id === 's60')], bills).batches.map(b => b.size), [2]);
+});
+
+test('selecting and removing bills recomputes the receipts; nothing removed is printed', () => {
+  const bills = paidDay(75);
+  const selected = new Set(bills.map(b => b.id));
+  const plan = () => receiptBatches(bills.filter(b => selected.has(b.id)), bills);
+  assert.equal(plan().batches.length, 2);
+  for (const id of ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12', 's13', 's14', 's15']) selected.delete(id);
+  assert.deepEqual(plan().batches.map(b => b.size), [60]);
+  assert.ok(!covered(plan()).includes('s1'));
+  selected.add('s1');
+  assert.deepEqual(plan().batches.map(b => b.size), [60, 1]);
+  selected.clear();
+  assert.deepEqual(plan(), { batches: [], problems: [] });
+});
+
+test('a group of bills joined by payments that alone exceeds 60, or spans branches, is reported, never printed in part', () => {
+  const sales = Array.from({ length: 61 }, (_, i) => sale(i + 1, 100));
+  const shared = { providerTransactionId: 'TESTBIG001', verified: true, receiptAllocationId: 'alloc-big', receiptLimitMinor: 610000 };
+  const big = run({ sales, payments: sales.map(s => pay(s.id, 'mpesa', 100, shared)) });
+  const plan = receiptBatches([big[0]], big);
+  assert.deepEqual(plan.batches, []);
+  assert.match(plan.problems[0].why, /61 bills, more than one receipt can hold \(60\)/);
+  const crossShared = { providerTransactionId: 'TESTXBR001', verified: true, receiptAllocationId: 'alloc-xbr', receiptLimitMinor: 20000 };
+  const cross = run({ sales: [sale(1, 100), sale(2, 100, { branchId: 'b2' })], payments: [pay('s1', 'mpesa', 100, crossShared), pay('s2', 'mpesa', 100, crossShared)] });
+  assert.match(receiptBatches([cross[0]], cross).problems[0].why, /another branch/);
+});
+
+test('an Orders receipt link: every invoice must be loaded; missing, repeated and ambiguous numbers are handled', () => {
+  const bills = paidDay(3);
+  const all = billsForInvoices('INV-TEST-000001,INV-TEST-000002', bills);
+  assert.deepEqual([all.bills.map(b => b.id), all.missing, all.ambiguous], [['s1', 's2'], [], []]);
+  const some = billsForInvoices('INV-TEST-000001,INV-TEST-000099', bills);
+  assert.deepEqual([some.bills.map(b => b.id), some.missing], [['s1'], ['INV-TEST-000099']]);
+  const none = billsForInvoices('INV-TEST-000098,INV-TEST-000099', bills);
+  assert.deepEqual([none.bills, none.missing], [[], ['INV-TEST-000098', 'INV-TEST-000099']]);
+  const repeated = billsForInvoices(' inv-test-000001 ,INV-TEST-000001,,', bills);
+  assert.deepEqual([repeated.bills.map(b => b.id), repeated.missing], [['s1'], []]);
+  const twins = [...bills, { ...bills[0], id: 's1-copy' }];
+  assert.deepEqual(billsForInvoices('INV-TEST-000001', twins), { bills: [], missing: [], ambiguous: ['INV-TEST-000001'] });
+  assert.deepEqual(billsForInvoices('', bills), { bills: [], missing: [], ambiguous: [] });
+});
+
+test('item summary uses each sale\'s lineIds: stray, repeated and foreign lines are left out; a missing line blocks the summary', () => {
+  const bills = event();
+  const complete = itemSummary(bills, eventLines, T);
+  assert.deepEqual(complete.missing, []);
+  const total = list => list.reduce((s, i) => s + i.amountMinor, 0);
+  assert.equal(total(complete.items), 106000);
+  // A line for s1 that is not on its lineIds (removed from the tab, or a replayed write) is not on the bill.
+  const extra = itemSummary(bills, [...eventLines, line('l1-stray', 's1', 'coke', 'Coke 300ml', 4, 800)], T);
+  assert.deepEqual(extra.items, complete.items);
+  // The same line delivered twice counts once.
+  assert.deepEqual(itemSummary(bills, [...eventLines, { ...eventLines[0] }], T).items, complete.items);
+  // Another tenant's copy of a listed line never counts and never fills a gap.
+  const foreign = itemSummary(bills, [...eventLines.filter(l => l.id !== 'l1a'), { ...eventLines[0], tenantId: 'tenant-other' }], T);
+  assert.deepEqual(foreign.missing, ['INV-TEST-000001']);
+  assert.deepEqual(itemSummary(bills, eventLines.filter(l => l.id !== 'l3b'), T).missing, ['INV-TEST-000003']);
+  // Merged products with the same printed name are one row, summed exactly.
+  const merged = run({ sales: [sale(1, 500, { lineIds: ['m1', 'm2'] })], payments: [mpesa('s1', 500, 'TESTMRG001')] });
+  const m = itemSummary(merged, [line('m1', 's1', 'tusker-old', 'Tusker  500ml', 2, 200), line('m2', 's1', 'tusker', 'tusker 500ml', 3, 300)], T);
+  assert.deepEqual(m.items, [{ name: 'Tusker 500ml', qty: 5, amountMinor: 50000 }]);
+});
+
+test('a payment request for bills on two branches is refused; one branch is named on the document', () => {
+  const bills = run({ sales: [sale(1, 300), sale(2, 200, { branchId: 'b2', tableNumber: '9' })], payments: [pay('s1', 'credit', 300), pay('s2', 'credit', 200)] });
+  assert.deepEqual(bills.map(b => b.state), ['UNPAID', 'UNPAID']);
+  assert.throws(() => receiptInputFor(bills, bills, { kind: 'payment_request', business }), /different branches\. Issue one payment request per branch/);
+  assert.equal(receiptInputFor([bills[1]], bills, { kind: 'payment_request', business }).branchId, 'b2');
+});
+
+test('a missing item is a clear validation error, not a crash', () => {
+  const bills = event();
+  const input = receiptInputFor(bills, bills, { kind: 'receipt', business });
+  assert.throws(() => buildReceipt({ ...input, items: [{ name: 'Water', qty: 1, amountMinor: 100 }, null] }), { name: 'Error', message: 'Item 2 is missing' });
+  assert.throws(() => buildReceipt({ ...input, items: [undefined] }), /Item 1 is missing/);
 });

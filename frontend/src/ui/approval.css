@@ -308,10 +308,20 @@ a.brc-item { text-decoration: none; }
 .br-chips:empty { display: none; }
 .br-chip { display: inline-flex; align-items: center; gap: 2px; flex: none; padding: 2px 2px 2px 10px; border-radius: 999px; background: rgba(232, 165, 53, 0.12); font: 600 12px var(--font-main); }
 .br-bar .br-chip button { padding: 2px 8px; border: 0; }
+.br-batch-note { flex-basis: 100%; color: #e8a535; font-size: 12px; }
+.br-batch-note:empty { display: none; }
+.br-batches { margin: 12px 0 0; padding: 14px 18px; border-radius: 16px; background: #140e08; border: 1px solid rgba(232, 165, 53, 0.35); }
+.br-batches[hidden] { display: none; }
+.br-batches-head, .br-batch-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.br-batches-head { flex-wrap: nowrap; align-items: flex-start; }
+.br-batch-row { padding: 10px 0; border-top: 1px solid rgba(180, 120, 60, 0.18); }
+.br-batch-row small { display: block; color: #a89074; }
+.br-batches button { min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(232, 165, 53, 0.45); background: transparent; color: #f5ece0; font: 700 12px var(--font-main); cursor: pointer; }
+.br-batch-problem { color: #f0a8a3; font-size: 13px; }
 /* Touch screens: 48px targets on the receipt controls (mobile.css gives every .tab-view button 44px). */
 @media (any-pointer: coarse) {
-  .br-filters .br-select-paid, #br-bar > button, #br-preview button, #br-preview #br-group, .brc-actions .brc-actions-btn { min-height: 48px; }
-  #br-bar #br-clear, #br-bar .br-chip button { min-width: 48px; min-height: 48px; }
+  .br-filters .br-select-paid, #br-bar > button, #br-preview button, #br-preview #br-group, #br-batches button, #br-status [data-br-retry], .brc-actions .brc-actions-btn { min-height: 48px; }
+  #br-bar #br-clear, #br-bar .br-chip button, #br-batches [data-br-batches-close] { min-width: 48px; min-height: 48px; }
   .brc-menu .brc-menu-close { width: 48px; height: 48px; }
 }
 @media (max-width: 767px) {

@@ -91,7 +91,8 @@ export function buildReceipt(input) {
   const title = kind === 'payment_request' ? 'PAYMENT REQUEST — NOT A RECEIPT'
     : sum(lines, 'outstandingMinor') > 0 ? 'PAYMENT STATEMENT'
       : lines.length > 1 ? 'CONSOLIDATED PAYMENT RECEIPT' : rows.length > 1 ? 'PAYMENT STATEMENT' : 'PAYMENT RECEIPT';
-  const items = (Array.isArray(input.items) ? input.items : []).map((item, i) => ({ name: text(item?.name, `Item ${i + 1} name`, 200),
+  const items = (Array.isArray(input.items) ? input.items : []).map((item, i) => (item && typeof item === 'object' ? item : fail(`Item ${i + 1} is missing`)))
+    .map((item, i) => ({ name: text(item.name, `Item ${i + 1} name`, 200),
     qty: Number.isFinite(item.qty) && item.qty > 0 ? item.qty : fail(`Item ${i + 1} quantity must be positive`),
     amountMinor: Number.isSafeInteger(item.amountMinor) && item.amountMinor >= 0 ? item.amountMinor : fail(`Item ${i + 1} amount must be whole cents`) }));
   const byMethod = new Map();

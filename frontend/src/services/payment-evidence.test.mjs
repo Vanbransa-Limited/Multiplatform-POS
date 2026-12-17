@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { paymentMethodKey, paymentEvidence, ledgerEvidence, combinedEvidence, EVIDENCE_LABEL, invoicePaymentStatus } from './payment-evidence.js';
+import { paymentMethodKey, paymentEvidence, ledgerEvidence, combinedEvidence, EVIDENCE_LABEL, invoicePaymentStatus, invoicePaymentDetails } from './payment-evidence.js';
 
 test('ledger method names map to one key', () => {
   for (const [raw, key] of [['MPESA', 'mpesa'], ['M-Pesa', 'mpesa'], ['mpesa_stk', 'mpesa'], ['CASH', 'cash'], ['card', 'card'],
@@ -111,4 +111,26 @@ test('invoice status: a proforma deposit is PARTIALLY PAID with the balance due;
     { label: 'PARTIALLY PAID', receivedMinor: 40000, outstandingMinor: 60000, unverifiedMinor: 0 });
   const done = invoicePaymentStatus(100000, [{ method: 'CREDIT', amount: 600, settled_at: '2026-12-11T19:00:00Z' }, deposit, { method: 'CASH', amount: 600 }], { paid: true });
   assert.deepEqual(done, { label: 'PAID & CONFIRMED', receivedMinor: 100000, outstandingMinor: 0, unverifiedMinor: 0 });
+});
+
+// What the invoice prints beside its status: Payment Mode and Ref come from the same money rows as the status.
+test('invoice payment details: a moved-away M-Pesa code is not printed as the source bill\'s payment', () => {
+  // movePayment leaves the source row at amountMinor 0 with status 'moved'; catalogue.js pulls it as below (no status field).
+  const movedAway = { id: 'mv-wrong-mpesa', sale_id: 'mv-wrong', method: 'MPESA', amount: 0, reference: 'TESTMOV001', provider_txn_id: 'TESTMOV001', verified: 0, settled_at: null };
+  const rows = [movedAway, { method: 'CREDIT', amount: 800, reference: '', settled_at: null }];
+  assert.deepEqual(invoicePaymentStatus(80000, rows, { paid: false }), { label: 'UNPAID', receivedMinor: 0, outstandingMinor: 80000, unverifiedMinor: 0 });
+  assert.deepEqual(invoicePaymentDetails(rows, { paid: false }), { mode: 'CREDIT', references: '' }, 'the moved code is not evidence for the source bill');
+  assert.equal(rows[0].reference, 'TESTMOV001', 'the record itself is untouched');
+  assert.deepEqual(invoicePaymentDetails([{ method: 'MPESA', amount: 800, reference: 'TESTMOV001', verified: 0 }], { paid: true }), { mode: 'MPESA', references: 'TESTMOV001' });
+});
+
+test('invoice payment details: a paid sale with no payment rows on this device says so, and invents no method', () => {
+  assert.deepEqual(invoicePaymentStatus(50000, [], { paid: true }), { label: EVIDENCE_LABEL.recorded, receivedMinor: 0, outstandingMinor: 0, unverifiedMinor: 0 });
+  assert.deepEqual(invoicePaymentDetails([], { paid: true }), { mode: 'Details not synced to this device', references: '' });
+  const present = [{ method: 'CASH', amount: 200 }, { method: 'MPESA', amount: 300, reference: 'TESTSYN001', verified: 1 }];
+  assert.equal(invoicePaymentStatus(50000, present, { paid: true }).label, 'PAID & CONFIRMED');
+  assert.deepEqual(invoicePaymentDetails(present, { paid: true }), { mode: 'CASH, MPESA', references: 'TESTSYN001' });
+  // An unpaid bill with nothing recorded is still plainly unpaid; a voided one names no method.
+  assert.equal(invoicePaymentDetails([], { paid: false }).mode, 'UNPAID');
+  assert.equal(invoicePaymentDetails([], { paid: true, voided: true }).mode, '\u2014');
 });

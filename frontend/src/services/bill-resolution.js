@@ -33,7 +33,7 @@ const STK_UNCONFIRMED = new Set(['AMBIGUOUS', 'VERIFICATION_PENDING']);
 const STK_FAILED = new Set(['FAILED', 'CANCELLED', 'EXPIRED']);
 const STK_STALE_MS = 3 * 60_000;
 const DUPLICATE_WINDOW_MS = 30 * 60_000;
-const MAX_LINKED_INVOICES = 60;
+export const MAX_LINKED_INVOICES = 60;
 const int = value => (Number.isSafeInteger(Number(value)) ? Number(value) : 0);
 const iso = value => { const t = timestamp(value); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
 const tableKey = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/^table\s*/, '');
@@ -317,7 +317,7 @@ export function receiptInputFor(chosen, bills, { kind, business, issuedAt, group
         throw new Error(`${bill.invoiceNumber} already has money recorded. Issue a statement instead of a payment request.`);
       }
     }
-    return { kind, business, issuedAt, invoices: chosen.map(invoiceOf) };
+    return { kind, business, issuedAt, invoices: chosen.map(invoiceOf), branchId: oneBranch(chosen, 'payment request') };
   }
 
   const byId = new Map(bills.map(b => [b.id, b]));
@@ -346,9 +346,7 @@ export function receiptInputFor(chosen, bills, { kind, business, issuedAt, group
     if (included.size > MAX_LINKED_INVOICES) throw new Error(`These payments are linked to more than ${MAX_LINKED_INVOICES} bills. Choose fewer.`);
   }
   if (!keys.size) throw new Error('No money is recorded on these bills. Use a payment request instead.');
-  // One document names one venue in its header.
-  const branches = new Set([...included.values()].map(b => b.branchId).filter(Boolean));
-  if (branches.size > 1) throw new Error('These bills belong to different branches. Issue one receipt per branch.');
+  const branchId = oneBranch([...included.values()], 'receipt');
 
   const payments = [...keys].map((key) => {
     const portions = portionsByKey.get(key);
@@ -372,7 +370,85 @@ export function receiptInputFor(chosen, bills, { kind, business, issuedAt, group
   return { kind: 'receipt', business, issuedAt, group, invoices: [...included.values()].map(invoiceOf), payments: describePayments(payments),
     period: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : undefined,
     // Not printed: which bills to read item lines for, and whose branch heads the document.
-    saleIds: [...included.keys()], branchId: [...branches][0] || '' };
+    saleIds: [...included.keys()], branchId };
+}
+
+/** One document names one venue in its header: the bills' branch, or an Error when they span several. */
+function oneBranch(bills, documentName) {
+  const branches = new Set(bills.map(b => b.branchId).filter(Boolean));
+  if (branches.size > 1) throw new Error(`These bills belong to different branches. Issue one ${documentName} per branch.`);
+  return [...branches][0] || '';
+}
+
+/**
+ * The receipts a selection needs: one per branch, each within the per-document
+ * cap. Bills that share a payment always print together (receiptInputFor adds
+ * them), so they are packed as one unit and never split across receipts.
+ * `size` counts those linked bills too. A unit that alone spans branches or
+ * exceeds the cap cannot be printed and is returned in `problems`; nothing
+ * selected is dropped silently.
+ */
+export function receiptBatches(chosen, bills) {
+  const parent = new Map();
+  const find = (id) => {
+    if (!parent.has(id)) parent.set(id, id);
+    while (parent.get(id) !== id) { parent.set(id, parent.get(parent.get(id))); id = parent.get(id); }
+    return id;
+  };
+  const firstBillOfKey = new Map();
+  for (const bill of bills) for (const p of bill.paid) {
+    if (firstBillOfKey.has(p.key)) parent.set(find(bill.id), find(firstBillOfKey.get(p.key)));
+    else firstBillOfKey.set(p.key, bill.id);
+  }
+  const units = new Map();
+  for (const bill of new Map(chosen.map(b => [b.id, b])).values()) {
+    const root = find(bill.id);
+    if (!units.has(root)) units.set(root, { chosen: [], members: [] });
+    units.get(root).chosen.push(bill);
+  }
+  for (const bill of bills) units.get(find(bill.id))?.members.push(bill);
+  const byBranch = new Map();
+  const problems = [];
+  for (const unit of units.values()) {
+    if (!unit.members.length) unit.members = unit.chosen;
+    const invoices = unit.chosen.map(b => b.invoiceNumber);
+    const branches = new Set(unit.members.map(b => b.branchId).filter(Boolean));
+    if (branches.size > 1) { problems.push({ invoices, why: 'shares a payment with bills on another branch' }); continue; }
+    if (unit.members.length > MAX_LINKED_INVOICES) { problems.push({ invoices, why: `shares payments with ${unit.members.length} bills, more than one receipt can hold (${MAX_LINKED_INVOICES})` }); continue; }
+    const branchId = [...branches][0] || '';
+    if (!byBranch.has(branchId)) byBranch.set(branchId, []);
+    byBranch.get(branchId).push(unit);
+  }
+  const first = unit => unit.chosen.map(b => b.soldAt || '').sort()[0];
+  const batches = [];
+  for (const [branchId, list] of byBranch) {
+    let batch = null;
+    for (const unit of list.sort((a, b) => first(a).localeCompare(first(b)))) {
+      if (!batch || batch.size + unit.members.length > MAX_LINKED_INVOICES) batches.push(batch = { branchId, bills: [], size: 0 });
+      batch.bills.push(...unit.chosen);
+      batch.size += unit.members.length;
+    }
+  }
+  return { batches, problems };
+}
+
+/**
+ * The loaded bills an Orders link names ("INV-1,INV-2"), with every number
+ * that is not loaded, or matches more than one bill, listed so a receipt is
+ * never quietly partial. Repeats in the link count once.
+ */
+export function billsForInvoices(list, bills) {
+  const wanted = [...new Set(String(list || '').split(',').map(ref => ref.trim().toUpperCase()).filter(Boolean))];
+  const byNumber = new Map();
+  for (const bill of bills) {
+    const key = String(bill.invoiceNumber).toUpperCase();
+    byNumber.set(key, [...(byNumber.get(key) || []), bill]);
+  }
+  return {
+    bills: wanted.flatMap(n => (byNumber.get(n)?.length === 1 ? byNumber.get(n) : [])),
+    missing: wanted.filter(n => !byNumber.has(n)),
+    ambiguous: wanted.filter(n => byNumber.get(n)?.length > 1),
+  };
 }
 
 /**
@@ -382,16 +458,20 @@ export function receiptInputFor(chosen, bills, { kind, business, issuedAt, group
  * not all load; the caller then leaves the summary out rather than print part of it.
  */
 export function itemSummary(bills, lines, tenantId) {
-  const bySale = new Map(bills.map(b => [b.id, []]));
-  for (const line of lines) if (line?.tenantId === tenantId && bySale.has(line.saleId)) bySale.get(line.saleId).push(line);
+  // One copy of each line, by id, owned by this tenant and one of these sales.
+  const bySale = new Map(bills.map(b => [b.id, new Map()]));
+  for (const line of lines) if (line?.tenantId === tenantId && bySale.has(line.saleId)) bySale.get(line.saleId).set(String(line.id), line);
+  const kept = [];
   const missing = bills.filter((b) => {
     const got = bySale.get(b.id);
-    if (!b.lineIds.length) return !got.length;
-    const ids = new Set(got.map(line => String(line.id)));
-    return !b.lineIds.every(id => ids.has(id));
+    // A sale's lineIds is the authoritative list: a line not on it (removed, or a stray copy) is not on the bill.
+    if (!b.lineIds.length) { kept.push(...got.values()); return !got.size; }
+    const ids = new Set(b.lineIds);
+    kept.push(...[...got.values()].filter(line => ids.has(String(line.id))));
+    return ![...ids].every(id => got.has(id));
   }).map(b => b.invoiceNumber);
   const items = new Map();
-  for (const line of [...bySale.values()].flat()) {
+  for (const line of kept) {
     const name = String(line.productName || line.sku || 'Item').trim().replace(/\s+/g, ' ') || 'Item';
     // By the name printed on the bill: Merge duplicates retires copies but old lines keep their ids,
     // so grouping by product id would list one product twice. Quantities and cents are summed exactly either way.

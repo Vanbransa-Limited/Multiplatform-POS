@@ -12,13 +12,15 @@ test('large till catalogue pages, searches every item and adds the selected prod
     const MpesaService = class {};
     const unavailableMpesaCapability = () => ({});
     const firebaseConfigured = true;
+    const escapeHtml = value => String(value);
+    const stockLocations = () => ['STORE', 'HOUSE'];
     const state = { currentBranch: { id: 'b1' } };
     const products = Array.from({length: 3000}, (_, i) => ({id: 'p'+i, name: 'Item '+i, sku: 'SKU'+i, category_id: i % 2 ? 'drinks' : 'food', sell_price: 100, is_active: 1}));
     const table = rows => ({toArray: async () => rows, where: () => ({equals: () => ({toArray: async () => rows})})});
     const db = {
       products: table(products),
       stock_movements: {toArray: () => {throw new Error('Do not scan movement history');}},
-      stock_balances: table([{productId:'p2999',location:'HOUSE',qty:12,reservedQty:2}]),
+      stock_balances: table([{productId:'p2999',location:'HOUSE',qty:7,reservedQty:2},{productId:'p2999',location:'STORE',qty:5}]),
       barcodes: table([{product_id:'p2999',barcode:'BAR-LAST'}]),
       categories: table([{id:'food',name:'Food'},{id:'drinks',name:'Drinks'}])
     };

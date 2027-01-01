@@ -389,9 +389,10 @@ export async function reportStockAlerts() {
     // One branch read replaces a separate IndexedDB transaction for every item.
     const houseStock = firebaseConfigured ? new Map() : null;
     if (houseStock) {
+      const rooms = (await import('./services/stock')).stockLocations();
       const balances = await db.stock_balances.where('branchId').equals(branchId).toArray();
       for (const balance of balances) {
-        if (balance.location !== 'HOUSE') continue;
+        if (!rooms.includes(balance.location)) continue;
         const id = String(balance.productId);
         houseStock.set(id, (houseStock.get(id) || 0) + Number(balance.qty || 0) - Number(balance.reservedQty || 0));
       }
@@ -401,7 +402,7 @@ export async function reportStockAlerts() {
     let low = 0;
     for (const product of products) {
       if (product.is_service) continue;
-      const stock = houseStock ? (houseStock.get(String(product.id)) || 0) : await getStockOnHand(product.id, branchId, 'HOUSE');
+      const stock = houseStock ? (houseStock.get(String(product.id)) || 0) : await getStockOnHand(product.id, branchId);
       if (stock <= 0) critical++;
       else if (stock <= threshold) low++;
     }

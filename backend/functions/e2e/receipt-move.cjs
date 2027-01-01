@@ -74,7 +74,7 @@ async function main() {
     `sale.settled:${saleId('table8')}`, `sale.settlement_reversed:${saleId('wrong')}`]);
   assert.ok((await db.doc(`reconciliation_archives/${p.archiveId}`).get()).data().records.length >= 5, 'before-image archived');
   const preview = await lookupMpesaReceipt.run({ auth, data: { reference: 'TESTMV0001', branchId: B } });
-  assert.deepEqual([preview.status, preview.allocations], ['exhausted', [{ bill: 'INV-MOVE-004256', amountMinor: 80000 }]]);
+  assert.deepEqual([preview.status, preview.allocations], ['exhausted', [{ bill: 'INV-MOVE-004256 (Table 8)', amountMinor: 80000 }]]);
   await assert.rejects(settleSale.run({ auth, data: { saleUuid: 'wrong', requestId: 'fresh-attempt', method: 'mpesa', reference: 'TESTMV0001' } }),
     /no unallocated money left: recorded KES 800\.00, already used KES 800\.00 on INV-MOVE-004256/, 'the re-opened bill cannot reuse the moved receipt');
   assert.equal((await run(db, { plan: p, apply: true, expectedHash: dry.hash })).result, 'already applied');

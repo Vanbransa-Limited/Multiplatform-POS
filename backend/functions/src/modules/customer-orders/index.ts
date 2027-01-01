@@ -5,18 +5,20 @@ import { FUNCTION_REGION } from '../../config/runtime';
 import { db } from '../../lib/firebase';
 import { deterministicId } from '../../shared/identifiers';
 import { asRecord, documentId } from '../../shared/validation';
-import { houseBalanceId, parseCustomerOrder, priceCustomerOrder, publicProduct, serviceStaff } from './domain';
+import { balanceIds, sellableQty, parseCustomerOrder, priceCustomerOrder, publicProduct, serviceStaff } from './domain';
 
 export const getPublicMenu = onCall({ region: FUNCTION_REGION, maxInstances: 10 }, async (request) => {
   const input = asRecord(request.data);
   const tenantId = documentId(input.tenantId, 'tenantId');
   const tenant = await db.collection('tenants').doc(tenantId).get();
   if (tenant.data()?.status !== 'active') throw new HttpsError('not-found', 'Menu unavailable.');
-  const [products, categories, branches] = await Promise.all([
+  const [products, categories, branches, settingsDoc] = await Promise.all([
     db.collection('products').where('tenantId', '==', tenantId).get(),
     db.collection('categories').where('tenantId', '==', tenantId).get(),
     db.collection('branches').where('tenantId', '==', tenantId).get(),
+    db.collection('tenant_settings').doc(tenantId).get(),
   ]);
+  const settings = settingsDoc.data() || {};
   const listed = products.docs.map((doc) => publicProduct(doc.id, doc.data())).filter(Boolean) as NonNullable<ReturnType<typeof publicProduct>>[];
   const active = branches.docs.filter((doc) => doc.data().status === 'active');
 
@@ -26,7 +28,7 @@ export const getPublicMenu = onCall({ region: FUNCTION_REGION, maxInstances: 10 
   const branchId = typeof input.branchId === 'string' && active.some((doc) => doc.id === input.branchId) ? input.branchId : null;
   const counted = branchId ? listed.filter((product) => product.trackStock) : [];
   const balances = counted.length
-    ? await db.getAll(...counted.map((product) => db.collection('stock_balances').doc(houseBalanceId(branchId!, product.id))))
+    ? await db.getAll(...counted.flatMap((product) => balanceIds(branchId!, product.id)).map((id) => db.collection('stock_balances').doc(id)))
     : [];
   const onHand = new Map(balances.map((doc) => [doc.id, Number(doc.data()?.qty || 0)]));
 
@@ -35,7 +37,7 @@ export const getPublicMenu = onCall({ region: FUNCTION_REGION, maxInstances: 10 
     branchId,
     products: listed.map((product) => ({
       ...product,
-      soldOut: product.trackStock && branchId ? (onHand.get(houseBalanceId(branchId, product.id)) || 0) <= 0 : false,
+      soldOut: product.trackStock && branchId ? sellableQty(onHand, settings, branchId, product.id) <= 0 : false,
     })),
     categories: categories.docs.map((doc) => ({ id: doc.id, name: String(doc.data().name || 'General') })),
     branches: active.map((doc) => ({ id: doc.id, name: String(doc.data().name || doc.id) })),
@@ -49,13 +51,14 @@ export const submitCustomerOrder = onCall({ region: FUNCTION_REGION, maxInstance
   const fingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex');
   const rateRef = db.collection('public_order_limits').doc(deterministicId('rate', `${input.tenantId}:${request.rawRequest.ip || 'unknown'}`));
   return db.runTransaction(async (transaction) => {
-    const [existing, tenant, branch, rate, ...rest] = await transaction.getAll(
+    const [existing, tenant, branch, rate, settingsDoc, ...rest] = await transaction.getAll(
       ref, db.collection('tenants').doc(input.tenantId), db.collection('branches').doc(input.branchId), rateRef,
+      db.collection('tenant_settings').doc(input.tenantId),
       ...input.lines.map((line) => db.collection('products').doc(line.productId)),
-      ...input.lines.map((line) => db.collection('stock_balances').doc(houseBalanceId(input.branchId, line.productId))),
+      ...input.lines.flatMap((line) => balanceIds(input.branchId, line.productId)).map((id) => db.collection('stock_balances').doc(id)),
     );
     const products = rest.slice(0, input.lines.length);
-    const balances = rest.slice(input.lines.length);
+    const onHand = new Map(rest.slice(input.lines.length).map((doc) => [doc.id, Number(doc.data()?.qty || 0)]));
     if (existing.exists) {
       if (existing.data()?.fingerprint !== fingerprint) throw new HttpsError('already-exists', 'This request was already used for a different order.');
       return { orderId: id, ref: existing.data()?.ref, totalMinor: existing.data()?.totalMinor };
@@ -72,7 +75,7 @@ export const submitCustomerOrder = onCall({ region: FUNCTION_REGION, maxInstance
     // a stale page must not be able to order the last plate twice.
     input.lines.forEach((line, index) => {
       if (products[index].data()?.trackStock !== true) return;
-      const available = Number(balances[index].data()?.qty || 0);
+      const available = sellableQty(onHand, settingsDoc.data() || {}, input.branchId, line.productId);
       if (available < line.qty) {
         throw new HttpsError('failed-precondition', `${lines[index].name} is out of stock. Refresh the menu and review your order.`);
       }

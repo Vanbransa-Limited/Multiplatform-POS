@@ -19,10 +19,10 @@ const MOVEMENT_LABELS = {
 /**
  * One stock room.
  *
- * The House is where service draws from and always exists. The Store is the
- * optional room in front of it: when it is enabled every delivery lands there
- * and the House fills itself by requesting, so each item has exactly one entry
- * point and the movement trail accounts for everything that arrived.
+ * The House always exists and a sale takes what it holds first. The Store is the
+ * optional room in front of it: when it is enabled every delivery lands there,
+ * and a sale the House cannot cover comes straight out of the Store, so moving
+ * stock to the House is optional.
  *
  * Both rooms get their own screen because their work is different - the Store
  * receives, the House requests - and a single merged form made it easy to book
@@ -193,7 +193,7 @@ export class StockView {
     if (this.location === 'STORE') {
       return {
         title: 'Store Stock',
-        blurb: 'The back room. Every delivery is booked in here first, and the House draws from it by requesting.',
+        blurb: 'Every delivery is booked in here. Sales come out of here by themselves once the House runs out.',
         formTitle: 'Receive a delivery',
         formHint: 'Adds to what the Store holds. Reference the delivery note so the movement can be traced back.',
         verb: 'Receive into Store',
@@ -202,7 +202,7 @@ export class StockView {
     return store
       ? {
         title: 'House Stock',
-        blurb: 'What service can actually reach. Sales come out of here. Top it up from the Store.',
+        blurb: 'Sales take what is left here first, then come straight out of the Store. Topping it up is optional.',
         formTitle: this.canApprove ? 'Move from the Store' : 'Request from the Store',
         formHint: this.canApprove
           ? 'Moves stock from the Store into the House now. Store goes down, House goes up, both recorded.'

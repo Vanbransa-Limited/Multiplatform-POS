@@ -287,3 +287,26 @@ test("House stock is taken down to zero and no further; only what left is record
     assert.equal(deps.updatedBalances[0].deductedQty, 3);
   } finally { salesDb.collection = original; }
 });
+
+test("a sale takes the House first and the rest straight from the Store, and a void can put each back", async () => {
+  const run = async (rooms, qty, settings = {}) => {
+    const docs = new Map(Object.entries(rooms).map(([location, held]) => [`stock_balances/b1_coke_${location}`,
+      { tenantId: "t1", branchId: "b1", productId: "coke", location, qty: held }]));
+    const original = salesDb.collection;
+    salesDb.collection = (name) => ({ doc: (id) => ({ id, path: `${name}/${id}` }) });
+    try {
+      const tx = { getAll: async (...refs) => refs.map((ref) => ({ id: ref.id, exists: docs.has(ref.path), data: () => docs.get(ref.path) })) };
+      const deps = await loadSaleDependencies(tx, { tenantId: "t1", branchId: "b1", payments: [{ method: "card", amountMinor: 100 }] },
+        [{ productId: "coke", productName: "Coke", qty, isService: false }], "now", settings);
+      assert.equal(deps.balanceRefs.length, deps.updatedBalances.length);
+      return deps.updatedBalances.map((row) => [row.location, row.qty, row.deductedQty, row.soldQty]);
+    } finally { salesDb.collection = original; }
+  };
+  assert.deepEqual(await run({ HOUSE: 10, STORE: 50 }, 4), [["HOUSE", 6, 4, 4]]);
+  assert.deepEqual(await run({ HOUSE: 3, STORE: 50 }, 5), [["HOUSE", 0, 3, 3], ["STORE", 48, 2, 2]]);
+  assert.deepEqual(await run({ HOUSE: 0, STORE: 50 }, 5), [["STORE", 45, 5, 5]]);
+  assert.deepEqual(await run({ STORE: 50 }, 5), [["STORE", 45, 5, 5]], "an item never moved to the House is still counted");
+  assert.deepEqual(await run({ HOUSE: 1, STORE: 2 }, 5), [["HOUSE", 0, 1, 1], ["STORE", 0, 2, 4]], "what neither could cover stays on the last room");
+  assert.deepEqual(await run({ HOUSE: 0, STORE: 0 }, 5), [["HOUSE", 0, 0, 5]], "a sale with nothing in stock is still on record");
+  assert.deepEqual(await run({ HOUSE: 3, STORE: 50 }, 5, { storeEnabled: false }), [["HOUSE", 0, 3, 5]], "a business without a Store never draws on one");
+});

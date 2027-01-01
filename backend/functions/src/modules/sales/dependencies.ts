@@ -6,11 +6,12 @@ import { deterministicId } from "../../shared/identifiers";
 import { readReceiptUsage, receiptAllocation } from '../../shared/mpesa-receipt';
 import { needsProviderIntent } from "./constants";
 import { mpesaIntentMatchesSale } from "./domain";
-import { sellingLocation } from '../stock';
+import { sellingLocations } from '../stock';
 import type {
   ParsedSaleInput,
   PreparedLine,
   SaleDependencies,
+  UpdatedStockBalance,
 } from "./types";
 
 function stockBalanceId(branchId: string, productId: string, location: string): string {
@@ -25,13 +26,13 @@ export async function loadSaleDependencies(
   timestamp: Timestamp,
   settings: Record<string, unknown> = {},
 ): Promise<SaleDependencies> {
-  const location = sellingLocation();
+  const locations = sellingLocations(settings);
   const candidateLines = preparedLines.filter((line) => !line.isService);
-  const candidateRefs = candidateLines.map((line) =>
+  const candidateRefs = candidateLines.flatMap((line) => locations.map((location) =>
     db.collection("stock_balances").doc(
       stockBalanceId(input.branchId, line.productId, location),
     ),
-  );
+  ));
 
   const digitalPayments = input.payments.filter(
     (payment) => needsProviderIntent(payment.method, payment.unverified),
@@ -59,37 +60,54 @@ export async function loadSaleDependencies(
 
   // The till has already sold this and taken the money, so stock never refuses
   // it: refusing stranded the sale on the device, out of Orders and Financials.
-  // An item with no balance is not counted and moves nothing. A counted item is
-  // deducted down to zero and no further (owner, 26 Nov 2026): House never shows
-  // a negative. What was sold beyond it is kept on the movement as shortfallQty.
-  const counted = candidateDocuments.flatMap((snapshot, index) => {
-    const line = candidateLines[index];
-    const balance = snapshot.data() ?? {};
-    return snapshot.exists
-      && balance.tenantId === input.tenantId
-      && balance.branchId === input.branchId
-      && balance.productId === line.productId
-      && balance.location === location
-      && Number.isSafeInteger(balance.qty)
-      ? [{ line, balance, snapshot, ref: candidateRefs[index] }]
-      : [];
-  });
-  const physicalLines = counted.map((entry) => entry.line);
-  const balanceRefs = counted.map((entry) => entry.ref);
-
-  const updatedBalances = counted.map(({ line, balance, snapshot }) => {
-    const qty = Math.max(0, balance.qty - line.qty);
-    return {
-      id: snapshot.id,
-      tenantId: input.tenantId,
-      branchId: input.branchId,
-      productId: line.productId,
-      location,
-      qty,
-      // What actually left House; a void puts back exactly this.
-      deductedQty: Math.max(0, balance.qty) - qty,
-      updatedAt: timestamp,
-    };
+  // An item with no balance is not counted and moves nothing. A counted item
+  // takes what the House holds, then the rest from the Store (owner, 1 Jan
+  // 2027). No room goes below zero (owner, 26 Nov 2026): what was sold beyond
+  // both is kept on the last movement as its shortfall.
+  const physicalLines: PreparedLine[] = [];
+  const balanceRefs: FirebaseFirestore.DocumentReference[] = [];
+  const updatedBalances: UpdatedStockBalance[] = [];
+  candidateLines.forEach((line, lineIndex) => {
+    const rooms = locations.flatMap((location, offset) => {
+      const index = lineIndex * locations.length + offset;
+      const snapshot = candidateDocuments[index];
+      const balance = snapshot.data() ?? {};
+      return snapshot.exists
+        && balance.tenantId === input.tenantId
+        && balance.branchId === input.branchId
+        && balance.productId === line.productId
+        && balance.location === location
+        && Number.isSafeInteger(balance.qty)
+        ? [{ location, ref: candidateRefs[index], held: Math.max(0, balance.qty) }]
+        : [];
+    });
+    if (!rooms.length) return;
+    physicalLines.push(line);
+    let remaining = line.qty;
+    const taken = rooms.map((room) => {
+      const deductedQty = Math.min(room.held, remaining);
+      remaining -= deductedQty;
+      return { ...room, deductedQty };
+    });
+    // A room that gave nothing gets no movement, unless none gave anything.
+    const moved = taken.filter((room) => room.deductedQty > 0);
+    const used = moved.length ? moved : taken.slice(0, 1);
+    used.forEach((room, index) => {
+      const soldQty = room.deductedQty + (index === used.length - 1 ? remaining : 0);
+      balanceRefs.push(room.ref);
+      updatedBalances.push({
+        id: room.ref.id,
+        tenantId: input.tenantId,
+        branchId: input.branchId,
+        productId: line.productId,
+        location: room.location,
+        qty: room.held - room.deductedQty,
+        // What actually left this room; a void puts back exactly this.
+        deductedQty: room.deductedQty,
+        soldQty,
+        updatedAt: timestamp,
+      });
+    });
   });
 
   paymentIntentDocuments.forEach((snapshot, index) => {

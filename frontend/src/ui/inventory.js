@@ -1,5 +1,5 @@
 import { db } from '../db/schema';
-import { getStockOnHand, getHouseStock, logAuditEvent } from '../db/index';
+import { getStockOnHand, logAuditEvent } from '../db/index';
 import { pullStock, importStock, stockLocations } from '../services/stock';
 import { saveStockCount } from '../services/stock-counts';
 import { state, showNotification } from '../context';
@@ -432,7 +432,7 @@ export class InventoryView {
               <th>Batch</th>
               <th>Counted</th>
               <th>On menu</th>
-              <th>Available in House</th>
+              <th>Available</th>
               <th>Sell Price</th>
               <th>Actions</th>
             </tr>
@@ -449,7 +449,7 @@ export class InventoryView {
     const tbody = document.getElementById('ledg-table-body');
     const [categoryRows, stocks] = await Promise.all([
       db.categories.toArray(),
-      Promise.all(view.rows.map(prod => state.currentBranch?.id ? getHouseStock(prod.id, state.currentBranch.id) : 0)),
+      Promise.all(view.rows.map(prod => state.currentBranch?.id ? getStockOnHand(prod.id, state.currentBranch.id) : 0)),
     ]);
     const categories = new Map(categoryRows.map(c => [c.id, c.name]));
     if (this.disposed || !pane.isConnected || !tbody?.isConnected || generation !== this.ledgerRenderGeneration) return;

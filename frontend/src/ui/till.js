@@ -3,7 +3,7 @@ import { billableCheckoutRounds } from '../services/checkout-rounds';
 import { createMobileFilters } from './mobile-filters';
 import { WALK_IN_CUSTOMER_ID } from '../services/firebase';
 import { db } from '../db/schema';
-import { logAuditEvent, getHouseStock } from '../db/index';
+import { logAuditEvent } from '../db/index';
 import { state, showNotification } from '../context';
 import { canSell } from '../navigation.js';
 
@@ -30,7 +30,7 @@ import { saleAsOrder, voidSale, settleSale, claimSalePayment, roundKitchenTicket
 import { createReceiptCheck, kes } from '../services/mpesa-receipt-check';
 import { recordReceiptSettlement } from '../services/receipt-settlement';
 import { FIRST_CHECK_MS, acknowledgePrompt, recoverableResponse, recoveryScope, rememberPrompt, removeRecovery, stkSettlementRequestId, updateRecovery } from '../services/stk-recovery';
-import { pullStock } from '../services/stock';
+import { pullStock, stockLocations } from '../services/stock';
 import { unpaidTwin } from '../services/rering-guard';
 import { closingUpdate, newTab, OPEN, openTabAt, roundTotals, tabCustomerId, tabKey, tableChoices } from '../services/tabs';
 import { pullOpenOrders } from '../services/open-orders';
@@ -908,8 +908,10 @@ export class TillView {
 
     const branchId = state.currentBranch?.id;
     const houseStockByProduct = new Map();
+    // A sale takes the House first, then the Store, so what can be sold is both.
+    const rooms = stockLocations();
     for (const movement of stockRows) {
-      if (movement.location !== 'HOUSE') continue;
+      if (!rooms.includes(movement.location)) continue;
       if (branchId && movement.branch_id && String(movement.branch_id) !== String(branchId)) continue;
 
       const productId = String(firebaseConfigured ? movement.productId : movement.product_id);
@@ -3512,7 +3514,7 @@ export class TillView {
           const remainingStock = prev - item.qty;
           this.houseStockByProduct?.set(pid, remainingStock);
           if (remainingStock <= 20) {
-            showNotification(`Low Stock Alert: ${item.product.name} is down to ${remainingStock} in House! Please request more.`, 'warning');
+            showNotification(`Low Stock Alert: ${item.product.name} is down to ${remainingStock} left.`, 'warning');
           }
         }
       }

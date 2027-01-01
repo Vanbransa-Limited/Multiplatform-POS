@@ -1,5 +1,6 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import { SELLING_ROLES } from '../sales/constants';
+import { sellingLocations } from '../stock';
 import { asRecord, documentId, minorUnits, optionalText } from '../../shared/validation';
 
 /** Staff who may see and act on a table's order. */
@@ -60,8 +61,10 @@ export function publicProduct(id: string, data: Record<string, unknown>) {
   };
 }
 
-/** House stock is what service can actually reach, so it is what availability means. */
-export const houseBalanceId = (branchId: string, productId: string) => `${branchId}_${productId}_HOUSE`;
+/** A sale can draw on every selling room, so availability is what they hold together. */
+export const sellableQty = (held: Map<string, number>, settings: Record<string, unknown>, branchId: string, productId: string) =>
+  sellingLocations(settings).reduce((sum, location) => sum + Math.max(0, held.get(`${branchId}_${productId}_${location}`) || 0), 0);
+export const balanceIds = (branchId: string, productId: string) => [`${branchId}_${productId}_HOUSE`, `${branchId}_${productId}_STORE`];
 
 export function priceCustomerOrder(input: ReturnType<typeof parseCustomerOrder>, products: Map<string, Record<string, unknown>>) {
   return input.lines.map((line) => {

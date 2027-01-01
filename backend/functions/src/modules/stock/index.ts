@@ -9,10 +9,10 @@ import { menuActor } from '../../shared/menu-access';
 /**
  * Stock locations.
  *
- * Every business has a House: it is where service draws from, so it always
- * exists and is always what a sale decrements. A Store is the optional
- * back room in front of it. When a Store is enabled, deliveries land there and
- * only there, and the House fills itself by requesting - one entry point per
+ * Every business has a House, and a sale draws on it first. A Store is the
+ * optional back room in front of it. When a Store is enabled, deliveries land
+ * there and only there, and a sale the House cannot cover comes straight out of
+ * the Store. Moving stock to the House first is optional - one entry point per
  * item means the movement trail accounts for everything that arrived.
  *
  * `storeEnabled` replaced an older three-way `stockMode`. The fallback below
@@ -22,8 +22,14 @@ import { menuActor } from '../../shared/menu-access';
 export const storeEnabled = (settings: Record<string, unknown>): boolean =>
   typeof settings.storeEnabled === 'boolean' ? settings.storeEnabled : String(settings.stockMode) !== 'house_only';
 
-/** Service always sells out of the House. */
+/** Where a stock count lands when the sheet names no room. */
 export const sellingLocation = (): 'HOUSE' => 'HOUSE';
+/**
+ * What a sale draws from, in order: whatever the House still holds, then the
+ * Store directly. Nobody has to record a Store to House move for a sale to be
+ * counted, and a House nobody tops up simply runs out of use.
+ */
+export const sellingLocations = (settings: Record<string, unknown>): ('HOUSE' | 'STORE')[] => storeEnabled(settings) ? ['HOUSE', 'STORE'] : ['HOUSE'];
 export const locationsFor = (settings: Record<string, unknown>) => storeEnabled(settings) ? ['STORE', 'HOUSE'] : ['HOUSE'];
 
 /** Where a delivery is allowed to land. With a Store, it is the only door. */

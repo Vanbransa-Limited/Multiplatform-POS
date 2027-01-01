@@ -138,11 +138,6 @@ export async function getStoreStock(productId, branchId) {
   return getStockOnHand(productId, branchId, 'STORE');
 }
 
-/** The House always exists and is always what service draws from. */
-export async function getHouseStock(productId, branchId) {
-  return getStockOnHand(productId, branchId, 'HOUSE');
-}
-
 // Derive current on-hand stock for a specific batch in a branch
 export async function getBatchStockOnHand(productId, batchId, branchId) {
   const movements = await db.stock_movements

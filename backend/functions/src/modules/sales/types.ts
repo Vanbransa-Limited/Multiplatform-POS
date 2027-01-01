@@ -82,6 +82,8 @@ export type UpdatedStockBalance = {
   qty: number;
   /** What actually left this balance (never below zero); a void restores this. */
   deductedQty: number;
+  /** This room's share of the line, plus (on the last room) what neither could cover. */
+  soldQty: number;
   updatedAt: FirebaseFirestore.Timestamp;
 };
 

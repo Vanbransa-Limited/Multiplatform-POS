@@ -1,6 +1,6 @@
 # Stock flow and staff access
 
-Updated 26 November 2026.
+Updated 1 January 2027.
 
 ## Stock imports and Menu Admin
 
@@ -9,13 +9,13 @@ Stock import records a delivery or an owner's stock count. Menu Admin import man
 With Store enabled:
 
 1. **Into the Store.** Owner, Manager, Store Manager or Store Keeper books a delivery into **Store Stock**: one item with **Receive**, or a whole CSV/Excel delivery note with the import. A delivery can only land in the Store while the Store is on; it is the one door, so every unit that arrived is in the trail.
-2. **Store to House.** Someone uses **Request from the Store** in House Stock, naming the item and quantity.
+2. **Store to House (optional since 1 January 2027).** Sales reach the Store by themselves, so this is only for a business that wants to count the two rooms separately. Someone uses **Request from the Store** in House Stock, naming the item and quantity.
    - Owner, Manager or Store Manager: the move happens at once. Store goes down, House goes up, and both sides are recorded as a `request` movement.
    - Supervisor, Bar Staff or Store Keeper: it becomes a *pending request*. Nothing moves until an Owner, Manager or Store Manager approves it in the requests list (or rejects it). Approval moves the stock exactly as above.
    - A request larger than the Store holds is refused ("The Store holds only N").
-3. POS sales of physical items deduct from House. Menu Admin displays available House stock, excluding quantities reserved for orders. Public-menu availability uses House stock for items marked **Counted**.
+3. POS sales of physical items take what House holds first, then the rest straight from Store. Neither goes below zero; anything sold beyond both is kept on the movement as a shortfall. Voids and restocked refunds return each unit to the room it came from. The till, Menu Admin and public-menu availability (for items marked **Counted**) show both rooms together.
 
-Example: import 100 bottles into Store; move 20 to House; sell 3. Store holds 80 and House holds 17, assuming no reservations or other movements.
+Example: import 100 bottles into Store; move 20 to House; sell 23. House holds 0 and Store holds 77, assuming no reservations or other movements.
 
 With House only, delivery imports go directly into **House Stock**. There is no Store transfer. Importing 100 and selling 3 leaves 97 in House.
 

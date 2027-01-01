@@ -196,7 +196,9 @@ async function targetLabels(tx: Transaction, tenantId: string, targets: string[]
     if (!refs[index]) return 'another bill';
     const data = docs[read++]?.data();
     const name = data?.tenantId === tenantId ? data.invoiceNumber || data.invoice?.number || data.ref : null;
-    return typeof name === 'string' && name ? name : 'another bill';
+    if (typeof name !== 'string' || !name) return 'another bill';
+    // Staff know a bill by its table; the invoice number alone reads as a mismatch.
+    return data?.tableNumber ? `${name} (Table ${data.tableNumber})` : name;
   });
 }
 

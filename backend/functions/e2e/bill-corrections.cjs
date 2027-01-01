@@ -35,6 +35,9 @@ async function main() {
       limitMinor: 80000, allocatedMinor: 80000, targets: ['sale:corr-wrong'], verified: false },
     'stock_movements/corr-right_movement_01': { tenantId: T, branchId: B, productId: 'wine', location: 'HOUSE', type: 'SALE', qty: -2, referenceId: 'corr-right' },
     [`stock_balances/${B}_wine_HOUSE`]: { tenantId: T, branchId: B, productId: 'wine', location: 'HOUSE', qty: 5 },
+    // The same line, finished off from the Store.
+    'stock_movements/corr-right_movement_02': { tenantId: T, branchId: B, productId: 'wine', location: 'STORE', type: 'SALE', qty: -3, referenceId: 'corr-right' },
+    [`stock_balances/${B}_wine_STORE`]: { tenantId: T, branchId: B, productId: 'wine', location: 'STORE', qty: 20 },
   };
   const batch = db.batch();
   for (const [path, data] of Object.entries(rows)) batch.set(db.doc(path), data);
@@ -53,10 +56,11 @@ async function main() {
 
   // The right bill, now paid, is refunded with its two bottles put back.
   const refund = await refundSale.run({ auth: owner, data: { saleId: 'corr-right', reason: 'Returned unopened', refundMethod: 'cash', restock: true } });
-  assert.deepEqual([refund.amountMinor, refund.restoredLines], [80000, 1]);
+  assert.deepEqual([refund.amountMinor, refund.restoredLines], [80000, 2]);
   assert.equal((await db.doc('sales/corr-right').get()).data().status, 'VOIDED');
   assert.ok((await ledger('corr-right')).every(r => r.status === 'voided'));
   assert.equal((await db.doc(`stock_balances/${B}_wine_HOUSE`).get()).data().qty, 7);
+  assert.equal((await db.doc(`stock_balances/${B}_wine_STORE`).get()).data().qty, 23, 'each room gets back what it gave');
   const audits = (await db.collection('audit_logs').where('tenantId', '==', T).get()).docs.map(d => d.data().action).sort();
   assert.deepEqual(audits, ['payment.moved', 'sale.refunded']);
   console.log('[bill-corrections] move and refund verified');

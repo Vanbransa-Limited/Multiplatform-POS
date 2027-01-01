@@ -47,3 +47,19 @@ authenticated register reads, exact invoice reconciliation and import replay
 checks passed. Actual payment settlement was tested with isolated fixtures; no
 customer payment was taken as a production test. Claude's initial and final
 read-only reviews found no deployment/import blocker after the listed fixes.
+
+## Closed without full payment
+
+Two cases close an invoice without money for its whole value, both applied by a
+reviewed reconciliation, never from the register:
+
+- `writtenOffMinor`: an agreed deduction. The register shows what was received
+  and the deduction separately; takings count only the money received.
+- `replacedByNumber`: the invoice was superseded. It owes nothing, and payments
+  belong on the invoice that replaced it.
+
+`scripts/reconcile-proformas-20270101.cjs` closed the Austria invoices this way.
+Its `kncc` job registers four Savahope proformas and moves the matching open till
+bills onto them, so the same debt is never owed twice. Its `lile` job takes an invoice
+that was not this system's off the register and voids its receipt; the full invoice
+stays in `reconciliation_archives` and its number stays reserved.

@@ -5,8 +5,10 @@ export function proformaBalance(record, payments = []) {
     && ['completed', 'paid', 'success'].includes(String(row.status || 'completed').toLowerCase())
     && String(row.method).toLowerCase() !== 'credit')
     .reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
-  const paidMinor = record.paymentStatus === 'paid' ? totalMinor : Math.max(Number(record.paidMinor || 0), ledgerPaid);
-  return { totalMinor, paidMinor, outstandingMinor: Math.max(0, totalMinor - paidMinor) };
+  // An agreed deduction closes the invoice without being money received.
+  const writtenOffMinor = Number(record.writtenOffMinor || 0);
+  const paidMinor = record.paymentStatus === 'paid' ? totalMinor - writtenOffMinor : Math.max(Number(record.paidMinor || 0), ledgerPaid);
+  return { totalMinor, paidMinor, outstandingMinor: Math.max(0, totalMinor - writtenOffMinor - paidMinor), ...(writtenOffMinor ? { writtenOffMinor } : {}) };
 }
 
 export function proformaPaymentAmount(value, outstandingMinor) {

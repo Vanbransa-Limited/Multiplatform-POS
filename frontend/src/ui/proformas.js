@@ -73,7 +73,7 @@ export class ProformaRegister {
     this.host.querySelector('[data-pf-list]').innerHTML = `<div class="proforma-table-wrap"><table class="fin-table"><thead><tr><th>Invoice / client</th><th>Invoice date</th><th>Due date</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${page.rows.map(row => `<tr>
       <td>${esc(row.invoice.number)}<br><small>${esc(row.invoice.client.name)}</small></td>
       <td>${esc(row.invoice.date)}</td><td>${esc(row.invoice.dueDate)}</td><td>${money(row.invoice.dueMinor)}</td>
-      <td>${row.paymentStatus === 'paid' ? 'Paid' : row.paymentStatus === 'partial' ? `Part paid<br><small>${money(proformaBalance(row).outstandingMinor)} due</small>` : 'Unpaid'}</td>
+      <td>${row.replacedByNumber ? `Replaced by ${esc(row.replacedByNumber)}` : row.paymentStatus === 'paid' ? 'Paid' : row.paymentStatus === 'partial' ? `Part paid<br><small>${money(proformaBalance(row).outstandingMinor)} due</small>` : 'Unpaid'}</td>
       <td><button type="button" class="sec-btn" data-pf-view="${esc(row.id)}" aria-label="View invoice ${esc(row.invoice.number)}">View</button></td></tr>`).join('')
       || '<tr><td colspan="6">No proforma invoices match this view.</td></tr>'}</tbody></table></div>`;
     this.host.querySelector('[data-pf-pager]').innerHTML = pagerHtml(this.pagerId, page);
@@ -95,13 +95,13 @@ export class ProformaRegister {
     host.innerHTML = `<section class="proforma-detail" aria-label="Invoice ${esc(invoice.number)}">
       <h4>${esc(invoice.number)} · ${esc(invoice.client.name)}</h4>
       <p>Prepared by: ${esc(invoice.signedBy || 'Not recorded')}${row.linkedSaleId ? `<br>Original bill: ${esc(invoice.quoteRef || row.linkedSaleId)} · same outstanding balance` : ''}</p>
-      <p>${esc(invoice.subject)}<br>Locked on issue · ${money(invoice.dueMinor)} · ${paid ? 'Paid' : row.paymentStatus === 'partial' ? 'Part paid' : 'Unpaid'}<br>Invoice date: ${esc(invoice.date)} · Due date: ${esc(invoice.dueDate)}</p>
+      <p>${esc(invoice.subject)}<br>Locked on issue · ${money(invoice.dueMinor)} · ${row.replacedByNumber ? `Replaced by ${esc(row.replacedByNumber)}` : paid ? 'Paid' : row.paymentStatus === 'partial' ? 'Part paid' : 'Unpaid'}<br>Invoice date: ${esc(invoice.date)} · Due date: ${esc(invoice.dueDate)}</p>
       <div class="proforma-table-wrap"><table class="fin-table"><thead><tr><th>Description</th><th>Quantity</th><th>Unit price</th></tr></thead><tbody>${invoice.lines.map(line => `<tr><td>${esc(line.description)}</td><td>${line.qty}</td><td>${money(line.unitMinor)}</td></tr>`).join('')}</tbody></table></div>
       <p>Discount: ${money(invoice.discountMinor)} · Invoice total: ${money(invoice.dueMinor)}<br>
-        Received: ${money(balance.paidMinor)} · Balance due: ${money(balance.outstandingMinor)}</p>
+        Received: ${money(balance.paidMinor)} · Balance due: ${money(balance.outstandingMinor)}${balance.writtenOffMinor && !row.replacedByNumber ? `<br>Deduction allowed: ${money(balance.writtenOffMinor)}` : ''}</p>
       <p>${esc(invoice.terms)}</p>
       <button type="button" class="sec-btn" data-pf-print>View / print original invoice</button>
-      ${paid ? `<p>Payment recorded ${esc(new Date(timestamp(row.paidAt)).toLocaleString())} · ${esc(row.paymentMethod)} · ${esc(row.paymentReference || '')}</p>`
+      ${row.replacedByNumber ? '<p>Nothing is owed on this invoice. Record payments on the one that replaced it.</p>' : paid ? `<p>Payment recorded ${esc(new Date(timestamp(row.paidAt)).toLocaleString())} · ${esc(row.paymentMethod)} · ${esc(row.paymentReference || '')}</p>`
         : `<form data-pf-payment data-request-id="${crypto.randomUUID()}" class="proforma-payment"><h4>Record payment received</h4>
           <p>Enter only the amount received. A deposit leaves the rest due.</p>
           <label>Amount received (KES) <input name="amount" type="text" inputmode="decimal" required autocomplete="off" placeholder="Enter received amount"></label>

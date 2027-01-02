@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
 
 import { needsProviderIntent } from "./constants";
+import { tableKey } from "./tab-identity";
 import type {
   BaseSaleContext,
   ParsedSaleInput,
@@ -41,6 +42,10 @@ export function buildSaleRecords({
     (_, index) => `${saleId}_payment_${String(index + 1).padStart(2, "0")}`,
   );
   const stockBalanceIds = dependencies.balanceRefs.map((ref) => ref.id);
+  const hasUnpaidBalance = input.payments.some(
+    (payment) => payment.method === "credit" && payment.amountMinor > 0,
+  );
+  const normalizedTableKey = input.tableNumber ? tableKey(input.tableNumber) || null : null;
   const sale = {
     id: saleId,
     tenantId: input.tenantId,
@@ -54,8 +59,10 @@ export function buildSaleRecords({
     invoiceNumber: `INV-${String(context.branch.code)}-${String(nextSequence).padStart(6, "0")}`,
     saleUuid: randomUUID(),
     status: "completed",
+    hasUnpaidBalance,
     ...(dependencies.receiptConflicts?.length ? { paymentReviewRequired: true } : {}),
     tableNumber: input.tableNumber,
+    tableKey: normalizedTableKey,
     ...(input.tabId ? { tabId: input.tabId, orderReference: input.orderReference || null } : {}),
     buyerKraPin: input.buyerKraPin,
     ...totals,

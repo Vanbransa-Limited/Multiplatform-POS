@@ -159,9 +159,15 @@ export const publishOpenOrders = onCall({ region: FUNCTION_REGION }, async (requ
         batch = db.batch();
         operations = 0;
       }
+      const archived = doc.data();
+      const { lines: archivedLines, ...archivedSummary } = archived;
       batch.set(db.collection('open_order_archive').doc(`${doc.id}_${now.toMillis()}`), {
-        ...doc.data(), archivedAt: now, archivedByStaffId: actor.staffId,
+        ...archivedSummary,
+        lineCount: Array.isArray(archivedLines) ? archivedLines.length : 0,
+        archivedAt: now,
+        archivedByStaffId: actor.staffId,
         archiveReason: 'omitted_from_publisher_snapshot',
+        expireAt: Timestamp.fromMillis(now.toMillis() + 30 * 86_400_000),
       });
       batch.delete(doc.ref);
       operations += 2;

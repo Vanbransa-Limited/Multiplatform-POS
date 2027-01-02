@@ -61,7 +61,23 @@ async function boot() {
 
   const app = getApps().find((candidate) => candidate.name === '[DEFAULT]') || initializeApp(cfg);
   const authInstance = auth.getAuth(app);
-  const dbInstance = firestore.getFirestore(app);
+  // Persist Firestore cache in IndexedDB across reloads and tabs so repeated
+  // reads hit local cache instead of billing fresh server reads every session.
+  let dbInstance;
+  try {
+    dbInstance = typeof window !== 'undefined' && typeof firestore.initializeFirestore === 'function'
+      && typeof firestore.persistentLocalCache === 'function'
+      ? firestore.initializeFirestore(app, {
+        localCache: firestore.persistentLocalCache(
+          typeof firestore.persistentMultipleTabManager === 'function'
+            ? { tabManager: firestore.persistentMultipleTabManager() }
+            : {},
+        ),
+      })
+      : firestore.getFirestore(app);
+  } catch {
+    dbInstance = firestore.getFirestore(app);
+  }
   const fnInstance = functions.getFunctions(app, REGION);
 
   if (process.env.NEXT_PUBLIC_USE_EMULATORS === '1' && servedLocally()) {

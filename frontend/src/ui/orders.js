@@ -84,7 +84,7 @@ export class OrdersView {
     this.refreshTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void this.refreshBoard();
-    }, 60_000);
+    }, 180_000);
     this.renderCustomerBoard();
     this.proformaRegister = new ProformaRegister(this.container.querySelector('#orders-proformas'), { selectedId: this.proformaId });
     void this.proformaRegister.load();
@@ -502,16 +502,34 @@ export class OrdersView {
         // then continue with canonical sales even if the snapshot times out.
         const [remote] = await Promise.allSettled([readWithDeadline(() => pullOpenOrders(DEVICE_ID))]);
         const startedAt = Date.now();
+        const tenantKey = typeof state !== 'undefined' ? (state?.currentTenant?.id || 'default') : 'default';
+        const cursorKey = `pos_orders_last_pull_${tenantKey}`;
+        if (!this.lastServerPullAt && typeof sessionStorage !== 'undefined') {
+          const saved = Number(sessionStorage.getItem(cursorKey) || 0);
+          // Reuse a recent cursor across route navigations (within 15 min) so
+          // switching tabs does an incremental delta pull instead of re-reading 7 days.
+          if (saved > 0 && startedAt - saved < 15 * 60_000) this.lastServerPullAt = saved;
+        }
         const last = this.lastServerPullAt;
         const unpaid = last ? [...new Set((this.posOrders || []).filter(order => order.paymentStatus === 'unpaid')
           .flatMap(order => order.roundUuids || [order.saleUuid]).filter(Boolean))] : [];
-        const [sync] = await Promise.allSettled([last ? (async () => {
+        const tasks = [last ? (async () => {
           const count = await pullSales(new Date(last - 15 * 60_000).toISOString());
-          // pullSales reads children by id up to 120 sales; past that it reads whole collections.
           for (let at = 0; count !== null && at < unpaid.length; at += 120) await pullSales(undefined, unpaid.slice(at, at + 120));
           return count;
-        })() : pullSales(), pullStaff()]);
-        if (sync.status === 'fulfilled' && sync.value !== null) this.lastServerPullAt = startedAt;
+        })() : pullSales()];
+        // Staff roster changes rarely; only pull on the initial load (and pullStaff itself is 30m TTL-cached).
+        if (!this.staffPulledOnce) {
+          this.staffPulledOnce = true;
+          tasks.push(pullStaff());
+        }
+        const [sync] = await Promise.allSettled(tasks);
+        if (sync.status === 'fulfilled' && sync.value !== null) {
+          this.lastServerPullAt = startedAt;
+          if (typeof sessionStorage !== 'undefined') {
+            try { sessionStorage.setItem(cursorKey, String(startedAt)); } catch { /* ignore */ }
+          }
+        }
         return [remote, sync];
       })().finally(() => { this.serverPull = null; });
     }

@@ -27,34 +27,59 @@ export function toLocalUser(doc) {
   };
 }
 
+const STAFF_TTL_MS = 30 * 60_000;
+let lastStaffPull = { tenantId: null, role: null, at: 0, count: 0 };
+
 /**
  * Replaces the local roster with the tenant's server staff.
  * Returns the number of people written, or null when there is no backend.
  */
-export async function pullStaff() {
+export async function pullStaff({ force = false } = {}) {
   const { getFirebase, currentClaims } = await import('./firebase.js');
-  const TENANT_ID = (await currentClaims())?.tenant_id;
+  const claims = await currentClaims();
+  const TENANT_ID = claims?.tenant_id;
   const fb = await getFirebase();
   if (!fb || !TENANT_ID) return null;
 
+  const role = String(claims?.staff_role || '').toLowerCase();
+  if (!force && lastStaffPull.tenantId === TENANT_ID && lastStaffPull.role === role
+    && Date.now() - lastStaffPull.at < STAFF_TTL_MS) {
+    return lastStaffPull.count;
+  }
+
   const { db } = await import('../db/schema');
-  let snapshot;
-  try {
-    snapshot = await fb.firestore.getDocs(
-      fb.firestore.query(
-        fb.firestore.collection(fb.dbInstance, 'staff'),
-        fb.firestore.where('tenantId', '==', TENANT_ID)
-      )
-    );
-  } catch {
-    // Not a manager: the roster is closed, but "billed by" still needs names.
-    // Only ids missing here are added, so a full row is never overwritten.
+  // Firestore rules only allow owner/manager to list /staff directly.
+  // Checking claims first avoids a guaranteed permission-denied read per poll
+  // for cashiers, barmen, supervisors, and store keepers.
+  const canReadFullRoster = role === 'owner' || role === 'manager';
+  if (!canReadFullRoster) {
     const { callFunction } = await import('./firebase.js');
     const { staff = [] } = (await callFunction('listStaffNames', {})) || {};
     const known = new Set((await db.users.toArray()).map((row) => row.id));
     const missing = staff.filter((row) => !known.has(row.id))
       .map((row) => ({ id: row.id, tenant_id: TENANT_ID, name: row.name, status: 'NAME_ONLY' }));
     if (missing.length) await db.users.bulkPut(missing);
+    lastStaffPull = { tenantId: TENANT_ID, role, at: Date.now(), count: staff.length };
+    return staff.length;
+  }
+
+  let snapshot;
+  try {
+    snapshot = await fb.firestore.getDocs(
+      fb.firestore.query(
+        fb.firestore.collection(fb.dbInstance, 'staff'),
+        fb.firestore.where('tenantId', '==', TENANT_ID),
+        ...(fb.firestore.limit ? [fb.firestore.limit(500)] : []),
+      )
+    );
+  } catch {
+    const { callFunction } = await import('./firebase.js');
+    const { staff = [] } = (await callFunction('listStaffNames', {})) || {};
+    const known = new Set((await db.users.toArray()).map((row) => row.id));
+    const missing = staff.filter((row) => !known.has(row.id))
+      .map((row) => ({ id: row.id, tenant_id: TENANT_ID, name: row.name, status: 'NAME_ONLY' }));
+    if (missing.length) await db.users.bulkPut(missing);
+    lastStaffPull = { tenantId: TENANT_ID, role, at: Date.now(), count: staff.length };
     return staff.length;
   }
 
@@ -63,6 +88,7 @@ export async function pullStaff() {
   // the authoritative copy, rather than duplicating either.
   if (users.length) await db.users.bulkPut(users);
 
+  lastStaffPull = { tenantId: TENANT_ID, role, at: Date.now(), count: users.length };
   return users.length;
 }
 

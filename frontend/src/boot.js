@@ -373,6 +373,10 @@ export async function endCloudSession() {
     try { localStorage.removeItem('pos_sign_out_pending'); } catch { /* nothing to clear */ }
   }
   try {
+    const { stopTableSessionWatch } = await import('./services/table-sessions.js');
+    stopTableSessionWatch();
+  } catch { /* ignore */ }
+  try {
     const { firebaseConfigured, signOutTill } = await import('./services/firebase.js');
     if (firebaseConfigured) await signOutTill();
   } catch {

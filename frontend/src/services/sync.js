@@ -227,7 +227,9 @@ export class SyncManager {
       // right: the old refresh ran beside this drain and always read the
       // balances back before the server had moved them, so a sold item sat at
       // its pre-sale figure until some other screen happened to pull again.
-      if (transmitted) await readWithDeadline(pullStock, 8000).catch(() => {});
+      if (transmitted) {
+        await readWithDeadline(() => pullStock({ reason: 'after_sale' }), 8000).catch(() => {});
+      }
       // Reconcile before publishing, but a slow read must not hold the next
       // queue drain indefinitely. This never times out a payment/sale write.
       if (firebaseConfigured) await readWithDeadline(() => this.refreshSharedOrders(), 8000).catch(() => {});
@@ -354,6 +356,12 @@ export class SyncManager {
         // Relayed off a till-made shift: keep the local row naming who the server booked.
         ...(payload.shiftId !== sale.shift_id ? { shift_id: payload.shiftId, created_by: payload.staffId, staff_id: payload.staffId } : {}),
       });
+      const updatedBalances = result?.stockBalances || result?.updatedBalances;
+      if (Array.isArray(updatedBalances) && updatedBalances.length && db.stock_balances?.bulkPut) {
+        await db.stock_balances.bulkPut(updatedBalances).catch(() => {});
+        const { applyLocalStockBalances } = await import('./stock');
+        await applyLocalStockBalances(updatedBalances).catch(() => {});
+      }
       return true;
     } catch (err) {
       if (err?.details?.reason === 'table-released') {
@@ -377,10 +385,10 @@ export class SyncManager {
     let ticks = 0;
     this.schedulerId = setInterval(() => {
       this.syncOutbox().catch(() => {});
-      // Prices were read only at page load, so a tablet left open all day kept
-      // ringing yesterday's menu. Five minutes keeps it close at little cost,
-      // and pausing while backgrounded avoids waking low-power tablet CPUs.
-      if (++ticks % 30 === 0 && (typeof document === 'undefined' || !document.hidden)) {
+      // Check catalogue version every 15 minutes (and only while visible).
+      // pullCatalogue itself checks tenant_settings.catalogueVersion before
+      // reading categories/products, so unchanged menus cost 1 read, not 200+.
+      if (++ticks % 90 === 0 && (typeof document === 'undefined' || !document.hidden)) {
         void this.refreshCatalogue();
       }
     }, 10000);

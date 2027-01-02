@@ -85,7 +85,11 @@ export const submitCustomerOrder = onCall({ region: FUNCTION_REGION, maxInstance
       lines, totalMinor, status: 'received', paymentStatus: 'unpaid', printCount: 0, source: 'customer_menu',
       fingerprint, createdAt: now,
     });
-    transaction.set(rateRef, { count: count + 1, windowStart: count ? windowStart : now.toMillis() });
+    transaction.set(rateRef, {
+      count: count + 1,
+      windowStart: count ? windowStart : now.toMillis(),
+      expireAt: Timestamp.fromMillis(now.toMillis() + 24 * 60 * 60 * 1000),
+    });
     return { orderId: id, ref: reference, totalMinor };
   });
 });

@@ -51,10 +51,41 @@ export async function watchCustomerOrders(onOrders, onError) {
       if (channel) channel.close();
     };
   }
-  return fb.firestore.onSnapshot(fb.firestore.query(
-    fb.firestore.collection(fb.dbInstance, 'customer_orders'),
-    fb.firestore.where('tenantId', '==', claims.tenant_id),
-  ), (snapshot) => onOrders(snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id })).sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))), onError);
+  const emit = (snapshot) => onOrders(snapshot.docs
+    .map((doc) => ({ ...doc.data(), id: doc.id }))
+    .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)));
+  const col = fb.firestore.collection(fb.dbInstance, 'customer_orders');
+  const lim = fb.firestore.limit ? [fb.firestore.limit(100)] : [];
+  let activeUnsub = () => {};
+  const startFallback = () => {
+    activeUnsub = fb.firestore.onSnapshot(
+      fb.firestore.query(col, fb.firestore.where('tenantId', '==', claims.tenant_id), ...lim),
+      emit,
+      onError,
+    );
+  };
+  if (fb.firestore.orderBy) {
+    activeUnsub = fb.firestore.onSnapshot(
+      fb.firestore.query(
+        col,
+        fb.firestore.where('tenantId', '==', claims.tenant_id),
+        fb.firestore.orderBy('createdAt', 'desc'),
+        ...lim,
+      ),
+      emit,
+      (err) => {
+        const code = String(err?.code || '').toLowerCase();
+        if (code.includes('failed-precondition') || /index/i.test(String(err?.message || ''))) {
+          startFallback();
+          return;
+        }
+        onError?.(err);
+      },
+    );
+  } else {
+    startFallback();
+  }
+  return () => activeUnsub();
 }
 
 /** The serving instruction the customer chose at the table. */

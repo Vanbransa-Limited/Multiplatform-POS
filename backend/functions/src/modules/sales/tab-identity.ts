@@ -36,13 +36,39 @@ function releasedTabRefused(sale: DocumentData, input: ParsedSaleInput) {
       orderReference: sale.orderReference || sale.invoiceNumber || null, releaseId: release?.releaseId ?? null, releasedAt });
 }
 
-/** Every sale ever rung at this table in this branch, under any spelling of its name. */
+function withLimit<T extends FirebaseFirestore.Query>(query: T, max: number): T {
+  return typeof (query as { limit?: unknown }).limit === "function"
+    ? (query.limit(max) as T)
+    : query;
+}
+
+/**
+ * Active or historical sales at this table in this branch.
+ *
+ * When a table_session has been migrated to `activeQueryMode === 'indexed'`
+ * (all legacy sales backfilled with `tableKey` + `hasUnpaidBalance`), this
+ * issues a single indexed query returning only unpaid sales at this table
+ * instead of 4-6 spelling queries over all historical sales.
+ */
 export async function tableSales(transaction: Transaction, tenantId: string, branchId: string, tableNumber: string, lock?: DocumentData) {
   const key = tableKey(tableNumber);
+  if (lock?.activeQueryMode === "indexed" && key) {
+    const indexed = await transaction.get(withLimit(
+      db.collection("sales")
+        .where("tenantId", "==", tenantId)
+        .where("branchId", "==", branchId)
+        .where("tableKey", "==", key)
+        .where("hasUnpaidBalance", "==", true),
+      100,
+    ));
+    return indexed.docs.filter(doc => !doc.data().proformaId);
+  }
   const names = [...new Set([tableNumber, key, key.toUpperCase(), `Table ${key}`, `TABLE ${key.toUpperCase()}`,
     lock?.tableNumber].filter(Boolean))];
-  const snapshots = await Promise.all(names.map(name => transaction.get(db.collection("sales")
-    .where("tenantId", "==", tenantId).where("tableNumber", "==", name))));
+  const snapshots = await Promise.all(names.map(name => transaction.get(withLimit(
+    db.collection("sales").where("tenantId", "==", tenantId).where("tableNumber", "==", name),
+    100,
+  ))));
   return [...new Map(snapshots.flatMap(snapshot => snapshot.docs).map(doc => [doc.id, doc])).values()]
     .filter(doc => doc.data().branchId === branchId && !doc.data().proformaId);
 }
@@ -103,10 +129,14 @@ export async function resolveSharedTab(transaction: Transaction, input: ParsedSa
   const owing = input.payments.some(payment => payment.method === "credit" && payment.amountMinor > 0);
   // New rounds are always saved unpaid first (SAVE_FIRST), so every one naming a tab is checked here,
   // with or without a table: a released tab's round is held, never filed under it or the next customer's.
+  let namedInBranch: FirebaseFirestore.QueryDocumentSnapshot[] = [];
   if (input.tabId && owing) {
-    const named = await transaction.get(db.collection("sales")
-      .where("tenantId", "==", input.tenantId).where("tabId", "==", input.tabId));
-    const released = named.docs.find(doc => doc.data().branchId === input.branchId && isReleased(doc.data()));
+    const named = await transaction.get(withLimit(
+      db.collection("sales").where("tenantId", "==", input.tenantId).where("tabId", "==", input.tabId),
+      50,
+    ));
+    namedInBranch = named.docs.filter(doc => doc.data().branchId === input.branchId);
+    const released = namedInBranch.find(doc => isReleased(doc.data()));
     if (released) throw releasedTabRefused(released.data(), input);
   }
   if (!input.tableNumber || !input.tabId || !owing) return null;
@@ -115,17 +145,27 @@ export async function resolveSharedTab(transaction: Transaction, input: ParsedSa
   const all = await tableSales(transaction, input.tenantId, input.branchId, input.tableNumber, lock.data());
   const sales = all.filter(doc => doc.data().tabId && String(doc.data().status).toUpperCase() !== "VOIDED"
     && !isReleased(doc.data()));
+
+  // Batch payment lookups in chunks of 30 instead of N+1 per-sale queries.
+  const owingSaleIds = new Set<string>();
+  for (let start = 0; start < sales.length; start += 30) {
+    const ids = sales.slice(start, start + 30).map(doc => doc.id);
+    const ledger = await transaction.get(db.collection("payments").where("saleId", "in", ids));
+    for (const payment of ledger.docs) {
+      const row = payment.data();
+      if (owesCredit(row, input.tenantId)) owingSaleIds.add(String(row.saleId));
+    }
+  }
+
   const active = new Map<string, DocumentData>();
   const customers = new Set<string>();
   for (const doc of sales) {
-    const ledger = await transaction.get(db.collection("payments").where("saleId", "==", doc.id));
-    if (ledger.docs.some(payment => owesCredit(payment.data(), input.tenantId))) {
-      if (Number(doc.data().checkoutExpiresAt?.toMillis?.() || 0) > Date.now()) {
-        throw new HttpsError("failed-precondition", "This table is being paid. Finish checkout before adding another round.");
-      }
-      active.set(doc.data().tabId, doc.data());
-      if (doc.data().customerId) customers.add(String(doc.data().customerId));
+    if (!owingSaleIds.has(doc.id)) continue;
+    if (Number(doc.data().checkoutExpiresAt?.toMillis?.() || 0) > Date.now()) {
+      throw new HttpsError("failed-precondition", "This table is being paid. Finish checkout before adding another round.");
     }
+    active.set(doc.data().tabId, doc.data());
+    if (doc.data().customerId) customers.add(String(doc.data().customerId));
   }
   if (active.size > 1) throw new HttpsError("failed-precondition", "This table has multiple unpaid bills. Consolidate them before adding another round.");
   if (customers.size && (customers.size !== 1 || !customers.has(input.customerId))) {
@@ -134,7 +174,7 @@ export async function resolveSharedTab(transaction: Transaction, input: ParsedSa
   const existing = [...active.values()][0];
   // A device that has not heard the table was paid still proposes the old tab.
   // That bill is closed: the next customer gets a tab of their own (26 Nov 2026).
-  const stale = !existing && all.some(doc => doc.data().tabId === input.tabId);
+  const stale = !existing && (namedInBranch.length > 0 || all.some(doc => doc.data().tabId === input.tabId));
   return { ref, data: {
     tenantId: input.tenantId, branchId: input.branchId, tableKey: tableKey(input.tableNumber),
     tableNumber: existing?.tableNumber || input.tableNumber,

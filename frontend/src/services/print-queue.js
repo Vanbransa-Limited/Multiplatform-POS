@@ -36,6 +36,14 @@ async function scope(branchId) {
   return { tenantId: claims.tenant_id, staffId: claims.staff_id || null, branchId };
 }
 
+const PRINT_JOB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PRINT_STATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function ttlTimestamp(fb, offsetMs) {
+  const targetMs = Date.now() + offsetMs;
+  return fb?.firestore?.Timestamp?.fromMillis ? fb.firestore.Timestamp.fromMillis(targetMs) : new Date(targetMs);
+}
+
 /**
  * Queues one receipt for the counter. Returns the job id, or null when the
  * till has no session or no branch - the caller must not claim it printed.
@@ -55,6 +63,7 @@ export async function enqueuePrintJob({ branchId, receipt, widthClass = 'receipt
     widthClass: widthClass === 'receipt-paper-80' ? 'receipt-paper-80' : 'receipt-paper-58',
     status: 'queued',
     createdAt: fb.firestore.serverTimestamp(),
+    expireAt: ttlTimestamp(fb, PRINT_JOB_TTL_MS),
     createdByStaffId: where.staffId,
     createdByDeviceId: DEVICE_ID
   });
@@ -75,7 +84,8 @@ export async function subscribeQueuedJobs(branchId, onJobs, onError) {
     fb.firestore.collection(fb.dbInstance, JOBS),
     fb.firestore.where('tenantId', '==', where.tenantId),
     fb.firestore.where('branchId', '==', where.branchId),
-    fb.firestore.where('status', '==', 'queued')
+    fb.firestore.where('status', '==', 'queued'),
+    ...(fb.firestore.limit ? [fb.firestore.limit(100)] : []),
   );
 
   return fb.firestore.onSnapshot(
@@ -118,7 +128,8 @@ export async function publishStationHeartbeat(branchId) {
       deviceId: DEVICE_ID,
       tenantId: where.tenantId,
       branchId: where.branchId,
-      lastSeenAt: fb.firestore.serverTimestamp()
+      lastSeenAt: fb.firestore.serverTimestamp(),
+      expireAt: ttlTimestamp(fb, PRINT_STATION_TTL_MS),
     },
     { merge: true }
   );
@@ -140,7 +151,8 @@ export async function isStationOnline(branchId) {
   const snapshot = await fb.firestore.getDocs(fb.firestore.query(
     fb.firestore.collection(fb.dbInstance, STATIONS),
     fb.firestore.where('tenantId', '==', where.tenantId),
-    fb.firestore.where('branchId', '==', where.branchId)
+    fb.firestore.where('branchId', '==', where.branchId),
+    ...(fb.firestore.limit ? [fb.firestore.limit(20)] : []),
   ));
 
   const now = Date.now();

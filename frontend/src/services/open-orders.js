@@ -165,9 +165,11 @@ export async function readOpenOrders() {
   if (!fb) return [];
   const tenantId = await activeTenantId();
   if (!tenantId) return [];
-  const snapshot = await fb.firestore.getDocsFromServer(fb.firestore.query(
+  const read = fb.firestore.getDocs || fb.firestore.getDocsFromServer;
+  const snapshot = await read(fb.firestore.query(
     fb.firestore.collection(fb.dbInstance, 'open_orders'),
     fb.firestore.where('tenantId', '==', tenantId),
+    ...(fb.firestore.limit ? [fb.firestore.limit(200)] : []),
   ));
   return snapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
 }

@@ -1,4 +1,4 @@
-import type { DocumentData } from 'firebase-admin/firestore';
+import { Timestamp, type DocumentData } from 'firebase-admin/firestore';
 import { onCall } from 'firebase-functions/v2/https';
 import { FUNCTION_REGION } from '../../config/runtime';
 import { db } from '../../lib/firebase';
@@ -49,12 +49,25 @@ export const listUnclaimedMpesa = onCall({ region: FUNCTION_REGION, timeoutSecon
   const actor = correctionToken(request, 'see unclaimed M-Pesa payments');
   const days = Math.min(MAX_DAYS, Math.max(1, Math.floor(Number(asRecord(request.data ?? {}).days) || DEFAULT_DAYS)));
   const sinceMs = Date.now() - days * 86_400_000;
+  const sinceTs = Timestamp.fromMillis(sinceMs);
   return db.runTransaction(async (tx) => {
     await assertLiveManager(tx, actor);
-    // ponytail: reads the tenant's confirmations and filters the date in memory, so no
-    // composite index is needed; add one (tenantId, phase, receivedAt) if this grows slow.
-    const events = (await tx.get(db.collection('mpesa_c2b_events').where('tenantId', '==', actor.tenantId)
-      .where('phase', '==', 'confirmation'))).docs.map((doc) => doc.data());
+    let eventSnap;
+    try {
+      eventSnap = await tx.get(db.collection('mpesa_c2b_events')
+        .where('tenantId', '==', actor.tenantId)
+        .where('phase', '==', 'confirmation')
+        .where('receivedAt', '>=', sinceTs)
+        .orderBy('receivedAt', 'desc')
+        .limit(500));
+    } catch {
+      // Fallback while composite index (tenantId, phase, receivedAt DESC) is building.
+      eventSnap = await tx.get(db.collection('mpesa_c2b_events')
+        .where('tenantId', '==', actor.tenantId)
+        .where('phase', '==', 'confirmation')
+        .limit(500));
+    }
+    const events = eventSnap.docs.map((doc) => doc.data());
     const codes = [...new Set(events.filter((e) => millis(e.receivedAt) >= sinceMs)
       .map((e) => String(e.providerTransactionId || '').toUpperCase()).filter(Boolean))];
     const used = new Map<string, number>();

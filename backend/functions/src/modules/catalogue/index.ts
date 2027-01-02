@@ -11,7 +11,7 @@
  * somebody has looked at it.
  */
 
-import { Timestamp } from "firebase-admin/firestore";
+import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { FUNCTION_REGION } from "../../config/runtime";
@@ -24,6 +24,19 @@ import { productKey, stripDates } from "./product-key";
 import { SEED_PRODUCTS, isSeedProduct } from "./seed-products";
 import { imageForName } from "./product-images";
 import { TAX_BASIS_POINTS } from "../sales/constants";
+
+/**
+ * Bumps a single version counter on tenant_settings so POS tills check 1 doc
+ * instead of re-downloading the entire products & categories catalog.
+ */
+async function bumpCatalogueVersion(tenantId: string): Promise<void> {
+  const ref = db.collection("tenant_settings").doc(tenantId);
+  if (typeof (ref as { set?: unknown }).set !== "function") return;
+  await ref.set({
+    catalogueVersion: FieldValue.increment(1),
+    catalogueUpdatedAt: Timestamp.now(),
+  }, { merge: true });
+}
 
 /**
  * Firestore caps a batch at 500 writes and each row is one, so this is the
@@ -267,7 +280,10 @@ export const importProducts = onCall(
 
     // A chunk where every row is unusable is reported, not thrown: the caller
     // is walking a large sheet and one bad block must not lose the rest.
-    if (imported > 0) await batch.commit();
+    if (imported > 0) {
+      await batch.commit();
+      await bumpCatalogueVersion(tenantId);
+    }
 
     await db.collection("audit_logs").add({
       tenantId,
@@ -366,6 +382,11 @@ export const upsertProduct = onCall({ region: FUNCTION_REGION }, async (request)
       retiredByStaffId: null,
     }, { merge: true });
 
+    transaction.set(db.collection("tenant_settings").doc(tenantId), {
+      catalogueVersion: FieldValue.increment(1),
+      catalogueUpdatedAt: now,
+    }, { merge: true });
+
     transaction.create(db.collection("audit_logs").doc(), {
       tenantId,
       actorStaffId: staffId,
@@ -409,6 +430,10 @@ export const upsertCategory = onCall({ region: FUNCTION_REGION }, async (request
     }
     const now = Timestamp.now();
     transaction.set(ref, { id, tenantId, name, updatedAt: now, updatedByStaffId: staffId }, { merge: true });
+    transaction.set(db.collection("tenant_settings").doc(tenantId), {
+      catalogueVersion: FieldValue.increment(1),
+      catalogueUpdatedAt: now,
+    }, { merge: true });
     transaction.create(db.collection("audit_logs").doc(), {
       tenantId,
       actorStaffId: staffId,
@@ -451,6 +476,11 @@ export const retireProduct = onCall({ region: FUNCTION_REGION }, async (request)
       updatedAt: now,
     }, { merge: true });
 
+    transaction.set(db.collection("tenant_settings").doc(tenantId), {
+      catalogueVersion: FieldValue.increment(1),
+      catalogueUpdatedAt: now,
+    }, { merge: true });
+
     transaction.create(db.collection("audit_logs").doc(), {
       tenantId,
       actorStaffId: staffId,
@@ -480,8 +510,14 @@ export const deleteProduct = onCall({ region: FUNCTION_REGION }, async (request)
     if (balances.docs.some(doc => doc.data().tenantId !== tenantId || Number(doc.data().qty || 0) !== 0 || Number(doc.data().reservedQty || 0) !== 0)) {
       throw new HttpsError('failed-precondition', 'This item still holds stock or reservations. Reconcile its stock before deleting it.');
     }
-    const open = await tx.get(db.collection('open_orders').where('tenantId', '==', tenantId));
-    const pending = await tx.get(db.collection('customer_orders').where('tenantId', '==', tenantId));
+    const openBase = db.collection('open_orders').where('tenantId', '==', tenantId);
+    const open = await tx.get(typeof (openBase as { limit?: unknown }).limit === 'function' ? openBase.limit(200) : openBase);
+    const pendingBase = db.collection('customer_orders').where('tenantId', '==', tenantId);
+    const pendingQuery = typeof (pendingBase as { where?: unknown; limit?: unknown }).where === 'function'
+      && typeof (pendingBase as { limit?: unknown }).limit === 'function'
+      ? pendingBase.where('status', 'in', ['received', 'awaiting_print', 'preparing', 'ready']).limit(200)
+      : pendingBase;
+    const pending = await tx.get(pendingQuery);
     const contains = (value: unknown): boolean => {
       if (!value || typeof value !== 'object') return false;
       if (Array.isArray(value)) return value.some(contains);
@@ -495,6 +531,10 @@ export const deleteProduct = onCall({ region: FUNCTION_REGION }, async (request)
     tx.set(db.collection('deleted_products').doc(productId), { ...product.data(), deletedAt: now, deletedByStaffId: staffId });
     balances.docs.forEach(doc => tx.delete(doc.ref));
     tx.delete(ref);
+    tx.set(db.collection('tenant_settings').doc(tenantId), {
+      catalogueVersion: FieldValue.increment(1),
+      catalogueUpdatedAt: now,
+    }, { merge: true });
     tx.create(db.collection('audit_logs').doc(), {
       tenantId, actorStaffId: staffId, action: 'catalogue.product_deleted', entityType: 'product', entityId: productId,
       metadata: { name: product.data()?.name, sku: product.data()?.sku, historyPreserved: true }, createdAt: now,
@@ -560,6 +600,8 @@ export const retireMissingProducts = onCall(
       }
       await batch.commit();
     }
+
+    if (stale.length) await bumpCatalogueVersion(tenantId);
 
     await db.collection("audit_logs").add({
       tenantId,
@@ -709,6 +751,7 @@ export const dedupeProducts = onCall(
       }
       await batch.commit();
     }
+    if (ids.length) await bumpCatalogueVersion(tenantId);
 
     await db.collection("audit_logs").add({
       tenantId,
@@ -766,6 +809,7 @@ export const retireSeedProducts = onCall(
         );
       }
       await batch.commit();
+      await bumpCatalogueVersion(tenantId);
 
       await db.collection("audit_logs").add({
         tenantId,

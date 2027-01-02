@@ -5,20 +5,24 @@ const { resolveSharedTab } = require('../lib/modules/sales/tab-identity');
 const input = { tenantId: 'tenant', branchId: 'b1', tableNumber: '50', tabId: 'new-tab',
   orderReference: 'ORD-NEW', payments: [{ method: 'credit', amountMinor: 10000 }] };
 
-function harness(sales = [], payments = []) {
+function harness(sales = [], payments = [], lockData = undefined) {
   const original = db.collection;
   const locks = [];
-  const query = (name, constraints = []) => ({ name, constraints,
+  const queries = [];
+  const query = (name, constraints = [], max = Infinity) => ({ name, constraints, max,
     doc: id => ({ path: `${name}/${id}` }),
-    where: (field, operator, value) => query(name, [...constraints, [field, value]]) });
+    limit: n => query(name, constraints, n),
+    where: (field, op, value) => query(name, [...constraints, [field, op, value]], max) });
   db.collection = name => query(name);
   const tx = { get: async target => {
-    if (target.path) { locks.push(target.path); return { data: () => undefined }; }
+    if (target.path) { locks.push(target.path); return { data: () => lockData }; }
+    queries.push(target);
     return { docs: (target.name === 'sales' ? sales : payments)
-      .filter(row => target.constraints.every(([key, value]) => row[key] === value))
+      .filter(row => target.constraints.every(([key, op, value]) => op === 'in' ? value.includes(row[key]) : row[key] === value))
+      .slice(0, target.max)
       .map(row => ({ id: row.id, data: () => row })) };
   } };
-  return { tx, locks, restore: () => { db.collection = original; } };
+  return { tx, locks, queries, restore: () => { db.collection = original; } };
 }
 const sale = (id, tabId = 'original') => ({ id, tabId, tenantId: 'tenant', branchId: 'b1', tableNumber: '50',
   orderReference: 'ORD-ORIGINAL', status: 'completed' });
@@ -136,4 +140,25 @@ test('a table session stays OPEN until every round is paid, including while one 
     assert.deepEqual([session.status, session.dueMinor], ['SETTLED', 0], 'fully paid: free');
     assert.equal(written.length, 3);
   } finally { Object.assign(db, original); }
+});
+
+test('indexed table session mode queries only active unpaid sales once and batches payments with in', async () => {
+  const paidHistory = Array.from({ length: 15 }, (_, i) => ({
+    ...sale(`old-${i}`, `tab-old-${i}`), tableKey: '50', hasUnpaidBalance: false,
+  }));
+  const activeRound = { ...sale('live-1', 'tab-live'), tableKey: '50', hasUnpaidBalance: true };
+  const h = harness(
+    [...paidHistory, activeRound],
+    [credit('live-1')],
+    { activeQueryMode: 'indexed', tableNumber: '50' },
+  );
+  try {
+    const result = await resolveSharedTab(h.tx, input);
+    assert.equal(result.data.tabId, 'tab-live');
+    const tableQueries = h.queries.filter(q => q.name === 'sales' && q.constraints.some(([f]) => f === 'tableKey'));
+    assert.equal(tableQueries.length, 1, 'indexed mode issues exactly one sales query for the table');
+    const paymentQueries = h.queries.filter(q => q.name === 'payments');
+    assert.equal(paymentQueries.length, 1, 'payments are batched in a single in query');
+    assert.equal(paymentQueries[0].constraints[0][1], 'in');
+  } finally { h.restore(); }
 });

@@ -9,6 +9,7 @@ export async function watchProformas(onInvoices, onError) {
   return fb.firestore.onSnapshot(fb.firestore.query(
     fb.firestore.collection(fb.dbInstance, 'proformas'),
     fb.firestore.where('tenantId', '==', claims.tenant_id),
+    ...(fb.firestore.limit ? [fb.firestore.limit(150)] : []),
   ), snapshot => onInvoices(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))), onError);
 }
 

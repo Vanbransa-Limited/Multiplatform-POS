@@ -327,11 +327,11 @@ export const setStaffActive = onCall(
 
     // Losing the last owner locks everyone out of staff administration for good.
     if (!active && staff.role === "owner") {
-      const owners = await db.collection("staff")
+      const ownerQuery = db.collection("staff")
         .where("tenantId", "==", actor.tenantId)
         .where("role", "==", "owner")
-        .where("status", "==", "active")
-        .get();
+        .where("status", "==", "active");
+      const owners = await (typeof ownerQuery.limit === "function" ? ownerQuery.limit(2) : ownerQuery).get();
       if (owners.size <= 1) {
         throw new HttpsError("failed-precondition", "This is the last active owner.");
       }
@@ -438,11 +438,11 @@ export const setStaffRole = onCall(
 
     // Demoting the last owner locks everyone out of staff administration for good.
     if (staff.role === "owner") {
-      const owners = await db.collection("staff")
+      const ownerQuery = db.collection("staff")
         .where("tenantId", "==", actor.tenantId)
         .where("role", "==", "owner")
-        .where("status", "==", "active")
-        .get();
+        .where("status", "==", "active");
+      const owners = await (typeof ownerQuery.limit === "function" ? ownerQuery.limit(2) : ownerQuery).get();
       if (owners.size <= 1) {
         throw new HttpsError("failed-precondition", "This is the last active owner.");
       }

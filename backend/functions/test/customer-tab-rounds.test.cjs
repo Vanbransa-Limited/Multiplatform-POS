@@ -30,17 +30,23 @@ function harness() {
   const original = { collection: db.collection, runTransaction: db.runTransaction };
   const snapshot = ref => ({ id: ref.id, ref, exists: docs.has(ref.path), data: () => printedSnapshotData(docs, ref.path) });
   let sequence = 0;
-  const query = (collection, filters) => ({ collection, filters, where: (field, _op, value) => query(collection, [...filters, [field, value]]) });
+  const query = (collection, filters, max = Infinity) => ({
+    collection, filters, max,
+    where: (field, op, value) => query(collection, [...filters, [field, op, value]], max),
+    limit: n => query(collection, filters, n),
+  });
   db.collection = name => ({
     doc: (id = `auto-${++sequence}`) => ({ id, path: `${name}/${id}` }),
-    where: (field, _op, value) => query(name, [[field, value]]),
+    where: (field, op, value) => query(name, [[field, op, value]]),
   });
   db.runTransaction = async run => {
     const writes = [];
     const result = await run({
       getAll: async (...refs) => refs.map(snapshot),
       get: async target => target.collection ? {
-        docs: [...docs].filter(([path, row]) => path.startsWith(`${target.collection}/`) && target.filters.every(([field, value]) => row[field] === value))
+        docs: [...docs].filter(([path, row]) => path.startsWith(`${target.collection}/`)
+          && target.filters.every(([field, op, value]) => op === 'in' ? value.includes(row[field]) : row[field] === value))
+          .slice(0, target.max)
           .map(([path]) => snapshot({ id: path.split('/')[1], path })),
       } : snapshot(target),
       set: (ref, data) => writes.push([ref.path, data]),

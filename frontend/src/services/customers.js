@@ -39,14 +39,23 @@ function toLocalRow(id, data, existing = null) {
   };
 }
 
-export async function pullCustomers() {
+const CUSTOMERS_TTL_MS = 15 * 60_000;
+let lastCustomersPull = { tenantId: null, at: 0, count: 0 };
+
+export async function pullCustomers({ force = false } = {}) {
   const fb = await getFirebase();
   const claims = await currentClaims();
   if (!fb || !claims?.tenant_id) return 0;
 
+  if (!force && lastCustomersPull.tenantId === claims.tenant_id
+    && Date.now() - lastCustomersPull.at < CUSTOMERS_TTL_MS) {
+    return lastCustomersPull.count;
+  }
+
   const snapshot = await fb.firestore.getDocs(fb.firestore.query(
     fb.firestore.collection(fb.dbInstance, 'customers'),
     fb.firestore.where('tenantId', '==', claims.tenant_id),
+    ...(fb.firestore.limit ? [fb.firestore.limit(1000)] : []),
   ));
 
   const active = snapshot.docs.filter(doc => doc.data().isActive !== false);
@@ -55,6 +64,7 @@ export async function pullCustomers() {
   const rows = active.map((doc, index) => toLocalRow(doc.id, doc.data(), existing[index]));
 
   if (rows.length) await db.customers.bulkPut(rows);
+  lastCustomersPull = { tenantId: claims.tenant_id, at: Date.now(), count: rows.length };
   return rows.length;
 }
 

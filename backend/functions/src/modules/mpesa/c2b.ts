@@ -161,6 +161,9 @@ function quarantineReference(
   );
 }
 
+const C2B_VALIDATION_TTL_MS = 30 * 86_400_000;
+const C2B_QUARANTINE_TTL_MS = 90 * 86_400_000;
+
 async function persistMalformedEvent(
   phase: C2bPhase,
   body: unknown,
@@ -189,6 +192,7 @@ async function persistMalformedEvent(
         settlementStatus: "not_attributable",
         intentCreated: false,
         receivedAt,
+        expireAt: Timestamp.fromMillis(receivedAt.toMillis() + C2B_QUARANTINE_TTL_MS),
       });
     }
     if (!quarantineSnapshot.exists) {
@@ -201,6 +205,7 @@ async function persistMalformedEvent(
         reason,
         payloadFingerprint: fingerprint,
         createdAt: receivedAt,
+        expireAt: Timestamp.fromMillis(receivedAt.toMillis() + C2B_QUARANTINE_TTL_MS),
       });
     }
   });
@@ -360,6 +365,9 @@ async function persistParsedEvent(
         msisdn: payload.msisdn,
       },
       receivedAt,
+      ...(phase === "validation"
+        ? { expireAt: Timestamp.fromMillis(receivedAt.toMillis() + C2B_VALIDATION_TTL_MS) }
+        : {}),
     });
 
     if (quarantine && quarantineSnapshot && !quarantineSnapshot.exists) {
@@ -372,6 +380,7 @@ async function persistParsedEvent(
         reason: decision.quarantineReason,
         payloadFingerprint,
         createdAt: receivedAt,
+        expireAt: Timestamp.fromMillis(receivedAt.toMillis() + C2B_QUARANTINE_TTL_MS),
       });
     }
 

@@ -1,4 +1,4 @@
-import { Timestamp, type Transaction } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type Transaction } from "firebase-admin/firestore";
 
 import { db } from "../../lib/firebase";
 import { safeSum } from "../../shared/money";
@@ -90,6 +90,22 @@ export function writeSaleRecords({
     },
     createdAt: timestamp,
   });
+
+  // Pre-aggregated daily rollup so summary views can read 1 doc/day instead of
+  // scanning thousands of raw sale documents.
+  const dateKey = timestamp.toDate().toISOString().slice(0, 10);
+  const summaryId = `${input.tenantId}_${input.branchId}_${dateKey}`;
+  transaction.set(db.collection("daily_summaries").doc(summaryId), {
+    tenantId: input.tenantId,
+    branchId: input.branchId,
+    date: dateKey,
+    saleCount: FieldValue.increment(1),
+    subtotalMinor: FieldValue.increment(Number(records.sale.subtotalMinor || 0)),
+    discountMinor: FieldValue.increment(Number(records.sale.discountMinor || 0)),
+    taxMinor: FieldValue.increment(Number(records.sale.taxMinor || 0)),
+    totalMinor: FieldValue.increment(Number(records.sale.totalMinor || 0)),
+    updatedAt: timestamp,
+  }, { merge: true });
 }
 
 function updateShiftCash(

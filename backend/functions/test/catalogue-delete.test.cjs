@@ -7,16 +7,23 @@ const run = (auth = owner) => deleteProduct.run({ auth, data: { productId: 'p1',
 function harness(docs) {
   const original = { collection: db.collection, runTransaction: db.runTransaction };
   const snapshot = ref => ({ ref, id: ref.id, exists: docs.has(ref.path), data: () => docs.get(ref.path) });
+  const makeQuery = (name, filters = [], max = Infinity) => ({
+    name, filters, max,
+    where: (field, op, value) => makeQuery(name, [...filters, [field, op, value]], max),
+    limit: n => makeQuery(name, filters, n),
+  });
   db.collection = name => ({
     doc: (id = 'audit1') => ({ id, path: `${name}/${id}`, get: async () => ({ data: () => docs.get(`${name}/${id}`) }) }),
-    where: (field, _op, value) => ({ name, field, value }),
+    where: (field, op, value) => makeQuery(name, [[field, op, value]]),
   });
   db.runTransaction = async fn => {
     const writes = [];
     const result = await fn({
       get: async target => {
         if (target.path) return snapshot(target);
-        const rows = [...docs].filter(([path, data]) => path.startsWith(target.name + '/') && data[target.field] === target.value)
+        const rows = [...docs].filter(([path, data]) => path.startsWith(target.name + '/')
+          && target.filters.every(([field, op, value]) => op === 'in' ? value.includes(data[field]) : data[field] === value))
+          .slice(0, target.max)
           .map(([path]) => snapshot({ id: path.split('/')[1], path }));
         return { docs: rows, size: rows.length };
       },

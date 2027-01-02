@@ -18,7 +18,7 @@ import { writeSaleRecords } from "./persistence";
 import { buildSaleRecords } from "./records";
 import { replaySale } from "./replay";
 import { newSaleResponse } from "./response";
-import { resolveSharedTab } from "./tab-identity";
+import { resolveSharedTab, tableKey } from "./tab-identity";
 import { approvalUsable } from "../approval-codes/domain";
 import type { ParsedSaleInput } from "./types";
 
@@ -100,7 +100,7 @@ export async function executeCreateSale(
     });
     if (sharedTab) {
       Object.assign(records.sale, { tabId: sharedTab.data.tabId, orderReference: sharedTab.data.orderReference,
-        ...(sharedTab.data.tableNumber ? { tableNumber: sharedTab.data.tableNumber } : {}),
+        ...(sharedTab.data.tableNumber ? { tableNumber: sharedTab.data.tableNumber, tableKey: tableKey(sharedTab.data.tableNumber) } : {}),
         // Added to a released bill: it stays off the table the next customer has.
         ...(sharedTab.data.tableRelease ? { tableRelease: sharedTab.data.tableRelease } : {}) });
       if (sharedTab.ref) transaction.set(sharedTab.ref, { ...sharedTab.data, updatedAt: timestamp }, { merge: true });

@@ -76,11 +76,12 @@ export class TabManagementView {
     this.tabs = tabs;
     this.names = new Map(users.map((user) => [user.id, user.name]));
     this.renderList();
-    // Uploaded rounds leave the shared snapshot; the server copy is what keeps
-    // another till's unpaid table on this screen.
+    // Uploaded rounds leave the shared snapshot; only pull the recent 48-hour
+    // window (live table_sessions already cover any older open tables).
+    const recentSince = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
     const [remote] = await Promise.all([
       pullOpenOrders(DEVICE_ID).catch(() => []),
-      pullSales().catch(() => null),
+      pullSales(recentSince).catch(() => null),
     ]);
     if (this.disposed) return;
     tabs = await readOpenTabs(state.currentBranch?.id);

@@ -62,6 +62,17 @@ function asIso(value) {
 
 let latest = null;
 let watching = null;
+let unsubscribe = null;
+
+/** Tears down the active table_sessions listener (called on sign-out). */
+export function stopTableSessionWatch() {
+  if (typeof unsubscribe === 'function') {
+    try { unsubscribe(); } catch { /* ignore */ }
+  }
+  unsubscribe = null;
+  watching = null;
+  latest = null;
+}
 
 /**
  * Live open sessions for the signed-in business, or null while unknown. Starts
@@ -81,15 +92,17 @@ async function watch() {
   const fb = await getFirebase();
   const tenantId = fb && await activeTenantId();
   if (!fb || !tenantId) throw new Error('not signed in');
+  stopTableSessionWatch();
   await new Promise((resolve) => {
-    fb.firestore.onSnapshot(fb.firestore.query(
+    unsubscribe = fb.firestore.onSnapshot(fb.firestore.query(
       fb.firestore.collection(fb.dbInstance, 'table_sessions'),
       fb.firestore.where('tenantId', '==', tenantId),
       fb.firestore.where('status', '==', 'OPEN'),
-    ), { includeMetadataChanges: true }, (snapshot) => {
-      latest = snapshot.metadata.fromCache ? null : snapshot.docs.map(doc => doc.data());
+      ...(fb.firestore.limit ? [fb.firestore.limit(150)] : []),
+    ), (snapshot) => {
+      latest = snapshot.metadata?.fromCache ? null : snapshot.docs.map(doc => doc.data());
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('pos:tables-updated'));
       resolve();
-    }, () => { latest = null; watching = null; resolve(); });
+    }, () => { stopTableSessionWatch(); resolve(); });
   });
 }

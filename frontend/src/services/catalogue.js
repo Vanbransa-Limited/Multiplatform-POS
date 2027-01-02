@@ -76,19 +76,44 @@ export function toLocalProduct(doc) {
   };
 }
 
+const CATALOGUE_TTL_MS = 10 * 60_000;
+let lastCataloguePull = { tenantId: null, at: 0, version: null };
+
 /**
  * Replaces the local product cache with the tenant's server catalogue.
- * Returns the number of products written, or null when there is no backend.
+ * Uses a 10-minute TTL and single-document `catalogueVersion` check on
+ * `tenant_settings/{tenantId}` to avoid re-reading every product on route
+ * changes or background ticks when nothing changed.
  */
-export async function pullCatalogue() {
+export async function pullCatalogue({ force = false } = {}) {
   const { getFirebase } = await import('./firebase.js');
   const fb = await getFirebase();
   if (!fb) return null;
-  // The signed-in tenant, for the same reason pullSales uses it: a build-time
-  // id that disagrees with the session pulls an empty catalogue in silence,
-  // which leaves the seeded demo rows standing as if they were the menu.
   const TENANT_ID = await activeTenantId();
   if (!TENANT_ID) return null;
+
+  const { db } = await import('../db/schema');
+  const now = Date.now();
+  if (!force && lastCataloguePull.tenantId === TENANT_ID && now - lastCataloguePull.at < CATALOGUE_TTL_MS) {
+    const cachedCount = await db.products.count().catch(() => 0);
+    if (cachedCount > 0) return cachedCount;
+  }
+
+  // Single-document version check: skip full products+categories scan if unchanged.
+  let serverVersion = null;
+  if (!force && typeof fb.firestore.getDoc === 'function') {
+    try {
+      const settingsSnap = await fb.firestore.getDoc(fb.firestore.doc(fb.dbInstance, 'tenant_settings', TENANT_ID));
+      serverVersion = settingsSnap.data()?.catalogueVersion ?? null;
+      if (serverVersion !== null && lastCataloguePull.tenantId === TENANT_ID && lastCataloguePull.version === serverVersion) {
+        const cachedCount = await db.products.count().catch(() => 0);
+        if (cachedCount > 0) {
+          lastCataloguePull = { tenantId: TENANT_ID, at: now, version: serverVersion };
+          return cachedCount;
+        }
+      }
+    } catch { /* fall through to full pull */ }
+  }
 
   const snapshot = await fb.firestore.getDocs(
     fb.firestore.query(
@@ -109,9 +134,8 @@ export async function pullCatalogue() {
       )
     );
     if (!categories.empty) {
-      const { db: local } = await import('../db/schema');
-      await local.categories.clear();
-      await local.categories.bulkPut(categories.docs.map((entry) => ({
+      await db.categories.clear();
+      await db.categories.bulkPut(categories.docs.map((entry) => ({
         id: entry.id,
         name: entry.data().name || entry.id,
       })));
@@ -123,7 +147,6 @@ export async function pullCatalogue() {
   const products = snapshot.docs.map((entry) => toLocalProduct({ id: entry.id, ...entry.data() }));
   // bulkPut so a re-pull updates prices in place rather than duplicating, and
   // so locally seeded rows are overwritten by the authoritative copy.
-  const { db } = await import('../db/schema');
   await db.transaction('rw', db.products, async () => {
     const ids = new Set(products.map(product => product.id));
     // Keep cached names for historical local receipts, but remove deleted
@@ -132,6 +155,7 @@ export async function pullCatalogue() {
     await db.products.bulkPut(products);
   });
 
+  lastCataloguePull = { tenantId: TENANT_ID, at: Date.now(), version: serverVersion };
   return products.length;
 }
 
@@ -156,14 +180,18 @@ export async function pullSales(sinceIso, saleUuids, tableSelection) {
   const tenantId = await activeTenantId();
   if (!tenantId) throw new Error('Sign in to read the other tills’ sales.');
 
-  const since = new Date(sinceIso || Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  // Default to 7 days rather than 90 days so routine screen mounts never dump
+  // three months of historical sales + children across every tablet.
+  const since = new Date(sinceIso || Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const { readSaleChildren, readSalesSince, readSaleQuery } = await import('./sale-history.js');
   let sales;
   if (tableSelection) {
+    const cap = typeof fb.firestore.limit === 'function' ? [fb.firestore.limit(100)] : [];
     const snapshot = await readSaleQuery(fb, fb.firestore.query(
       fb.firestore.collection(fb.dbInstance, 'sales'),
       fb.firestore.where('tenantId', '==', tenantId),
       fb.firestore.where('tableNumber', '==', tableSelection.tableNumber),
+      ...cap,
     ));
     sales = { docs: snapshot.docs.filter(entry => entry.data().branchId === tableSelection.branchId) };
   } else if (saleUuids) {

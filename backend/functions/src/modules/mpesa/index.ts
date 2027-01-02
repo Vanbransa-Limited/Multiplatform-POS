@@ -715,18 +715,20 @@ async function markInitiationOutcome(
   message: string,
   providerIds?: { checkoutRequestId: string; merchantRequestId: string },
 ): Promise<DocumentData> {
-  await db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction) => {
     const current = await transaction.get(reservation.attemptRef);
-    if (current.data()?.status !== "initiating") return;
-    transaction.update(reservation.attemptRef, {
+    const data = current.data();
+    if (!data || data.status !== "initiating") return data ?? reservation.record;
+    const patch = {
       status,
       ...(providerIds ?? {}),
       resultDesc: message,
       customerMessage: message,
       updatedAt: Timestamp.now(),
-    });
+    };
+    transaction.update(reservation.attemptRef, patch);
+    return { ...data, ...patch };
   });
-  return (await reservation.attemptRef.get()).data() ?? reservation.record;
 }
 
 /** Reserve first; a repeated client request never emits a second STK push. */

@@ -44,7 +44,7 @@ test('related reads use only selected IDs, at most 30 per query and four concurr
   }
 });
 
-test('broad history avoids dozens of query waves and filters the bulk result by selected sale', async () => {
+test('large selections remain strictly batched by 30 IDs and never scan the whole collection', async () => {
   const ids = Array.from({ length: 301 }, (_, i) => `sale${i}`);
   const fb = fakeFirestore({ payments: [
     ...ids.map((saleId, i) => ({ id: `p${i}`, tenantId: 'tenant', saleId })),
@@ -52,7 +52,11 @@ test('broad history avoids dozens of query waves and filters the bulk result by 
   ] });
   const result = await readSaleChildren(fb, 'tenant', 'payments', ids);
   assert.equal(result.docs.length, 301);
-  assert.equal(fb.calls.length, 1);
+  assert.equal(fb.calls.length, 11);
+  assert.equal(fb.peak, 4);
+  for (const query of fb.calls) {
+    assert.ok(query.constraints.find(c => c.op === 'in'), 'every child query must filter by saleId in (...)');
+  }
 });
 
 test('an empty sales selection performs no child reads and failures do not return partial success', async () => {
@@ -75,7 +79,7 @@ test('stalled history and payment reads time out and allow the next read to reco
   assert.deepEqual(await readSaleChildren(fb, 'tenant', 'payments', ['sale']), { docs: [] });
 });
 
-test('history date queries include Timestamp-like Dates and legacy ISO/createdAt records, without old history', async () => {
+test('history date queries read soldAt Timestamps and legacy ISO strings without doubling reads via createdAt', async () => {
   const since = '2026-11-01T00:00:00.000Z';
   const records = [
     { id: 'canonical', tenantId: 'tenant', soldAt: new Date(since), createdAt: new Date(since) },
@@ -86,8 +90,10 @@ test('history date queries include Timestamp-like Dates and legacy ISO/createdAt
   ];
   const fb = fakeFirestore({ sales: records });
   const result = await readSalesSince(fb, 'tenant', since);
-  assert.deepEqual(result.docs.map(d => d.id).sort(), ['canonical', 'fallback', 'legacy']);
-  assert.equal(fb.calls.length, 4);
+  assert.deepEqual(result.docs.map(d => d.id).sort(), ['canonical', 'legacy']);
+  assert.equal(fb.calls.length, 2);
   for (const query of fb.calls) assert.equal(query.constraints.length, 3);
+  const withLegacy = await readSalesSince(fb, 'tenant', since, { includeLegacyCreatedAt: true });
+  assert.deepEqual(withLegacy.docs.map(d => d.id).sort(), ['canonical', 'fallback', 'legacy']);
   await assert.rejects(readSalesSince(fb, 'tenant', 'invalid'), /valid sales history/);
 });

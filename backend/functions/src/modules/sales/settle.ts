@@ -1,4 +1,4 @@
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 
@@ -284,6 +284,7 @@ export const voidSale = onCall({ region: FUNCTION_REGION }, withTableRefresh(asy
 
     tx.update(saleRef, {
       status: 'VOIDED',
+      hasUnpaidBalance: false,
       voidedAt: now,
       voidedByStaffId: actor.staffId,
       voidReason: reason,
@@ -584,6 +585,27 @@ export async function settleSaleAs(actor: { tenantId: string; staffId: string },
           createdByStaffId: actor.staffId, createdAt: now, updatedAt: now,
         });
       }
+    }
+
+    tx.update(saleRef, {
+      hasUnpaidBalance: dueMinor - settledMinor > 0,
+      updatedAt: now,
+    });
+
+    if (sale.branchId) {
+      const receivedDate = typeof (receivedAt as { toDate?: unknown })?.toDate === 'function'
+        ? (receivedAt as Timestamp).toDate()
+        : new Date(receivedAt ? String(receivedAt) : now.toMillis());
+      const dateKey = (Number.isNaN(receivedDate.getTime()) ? now.toDate() : receivedDate).toISOString().slice(0, 10);
+      const summaryId = `${actor.tenantId}_${String(sale.branchId)}_${dateKey}`;
+      tx.set(db.collection('daily_summaries').doc(summaryId), {
+        tenantId: actor.tenantId,
+        branchId: String(sale.branchId),
+        date: dateKey,
+        settledMinor: FieldValue.increment(settledMinor),
+        [`byMethod.${method}`]: FieldValue.increment(settledMinor),
+        updatedAt: now,
+      }, { merge: true });
     }
 
     tx.create(db.collection('audit_logs').doc(), {
